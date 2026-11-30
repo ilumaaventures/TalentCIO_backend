@@ -214,7 +214,16 @@ exports.submitHRIS = async (req, res) => {
 
             if (updates.personal) pending.personal = { ...(pending.personal || {}), ...updates.personal };
             if (updates.identity) pending.identity = { ...(pending.identity || {}), ...updates.identity };
-            if (updates.contact) pending.contact = { ...(pending.contact || {}), ...updates.contact };
+            if (updates.contact) {
+                pending.contact = {
+                    ...(pending.contact || {}),
+                    ...updates.contact,
+                    emergencyContact: {
+                        ...(pending.contact?.emergencyContact || {}),
+                        ...(updates.contact?.emergencyContact || {})
+                    }
+                };
+            }
             if (updates.family) pending.family = { ...(pending.family || {}), ...updates.family };
             if (updates.employment) pending.employment = { ...(pending.employment || {}), ...updates.employment };
             if (updates.compensation) {
@@ -336,10 +345,21 @@ exports.submitHRIS = async (req, res) => {
     }
 };
 
+const ALLOWED_SECTIONS = ['personal', 'identity', 'contact', 'family', 'employment', 'compensation', 'education', 'experience', 'skills'];
+
 exports.updateSection = async (req, res) => {
     try {
         const { userId, section } = req.params;
-        const updates = req.body;
+        if (!ALLOWED_SECTIONS.includes(section)) {
+            return res.status(400).json({ message: `Invalid dossier section: ${section}` });
+        }
+        const rawBody = req.body;
+        const updates = Array.isArray(rawBody)
+            ? rawBody
+            : (() => {
+                const { originModule: _ignoredOriginModule, ...rest } = rawBody || {};
+                return rest;
+            })();
         const viewerId = req.user._id.toString();
         const isSelf = userId === viewerId;
         const isAdmin = checkIsAdmin(req.user);

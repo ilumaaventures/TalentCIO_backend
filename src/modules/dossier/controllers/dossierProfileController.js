@@ -18,7 +18,7 @@ exports.getDossier = async (req, res) => {
         const viewerId = req.user._id.toString();
         const isSelf = userId === viewerId;
 
-        const targetUser = await User.findById(userId);
+        const targetUser = await User.findOne({ _id: userId, companyId: req.companyId });
         if (!targetUser) return res.status(404).json({ message: 'User not found' });
 
         if (!isSelf) {

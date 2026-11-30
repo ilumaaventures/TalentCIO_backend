@@ -9,8 +9,26 @@ exports.proxyPdf = async (req, res) => {
         const { url, download } = req.query;
         console.log('Proxying URL:', url, 'Download:', download);
 
-        if (!url || !url.includes('cloudinary')) {
+        if (!url || typeof url !== 'string') {
             return res.status(400).json({ message: 'Invalid or missing Cloudinary URL' });
+        }
+
+        let parsedUrl;
+        try {
+            parsedUrl = new URL(url);
+        } catch {
+            return res.status(400).json({ message: 'Invalid URL format' });
+        }
+
+        const hostname = parsedUrl.hostname.toLowerCase();
+        const isCloudinaryHost = hostname === 'res.cloudinary.com' || hostname.endsWith('.cloudinary.com');
+        if (parsedUrl.protocol !== 'https:' || !isCloudinaryHost) {
+            return res.status(400).json({ message: 'Only HTTPS Cloudinary URLs are allowed' });
+        }
+
+        const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+        if (cloudName && !parsedUrl.pathname.startsWith(`/${cloudName}/`)) {
+            return res.status(403).json({ message: 'URL does not belong to configured Cloudinary account' });
         }
 
         const attemptFetch = async (targetUrl) => {
@@ -295,7 +313,7 @@ exports.exportHRISExcel = async (req, res) => {
 
         profiles.forEach(p => {
             const merged = p.toObject();
-            if (merged.pendingUpdates && p.hris?.status === 'Approved') {
+            if (merged.pendingUpdates && p.hris?.status === 'Pending Approval') {
                 const pending = merged.pendingUpdates;
                 if (pending.personal) merged.personal = { ...(merged.personal || {}), ...pending.personal };
                 if (pending.identity) merged.identity = { ...(merged.identity || {}), ...pending.identity };

@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const AuditLog = require('../../system/auditLog.model');
+const { checkIsAdmin, hasPermission } = require('../utils/dossierHelpers');
 
 const trimDossierHistory = async (userId, companyId) => {
     try {
@@ -20,15 +21,7 @@ const trimDossierHistory = async (userId, companyId) => {
                         { companyId: { $in: companyIds } },
                         { company: { $in: companyIds } },
                         { 'details.companyId': { $in: companyIds } },
-                        { 'details.company': { $in: companyIds } },
-                        {
-                            $and: [
-                                { companyId: { $exists: false } },
-                                { company: { $exists: false } },
-                                { 'details.companyId': { $exists: false } },
-                                { 'details.company': { $exists: false } }
-                            ]
-                        }
+                        { 'details.company': { $in: companyIds } }
                     ]
                 },
                 {
@@ -80,6 +73,10 @@ const logDossierActivity = async ({ action, performedBy, companyId, details, ipA
 exports.getDossierHistory = async (req, res) => {
     try {
         const { userId } = req.params;
+        const isSelf = String(req.user._id) === String(userId);
+        if (!isSelf && !checkIsAdmin(req.user) && !hasPermission(req.user, 'dossier.view') && !hasPermission(req.user, 'dossier.approve')) {
+            return res.status(403).json({ message: 'Not authorized to view dossier history' });
+        }
 
         const userIds = [userId];
         const companyIds = [req.companyId];
@@ -98,15 +95,7 @@ exports.getDossierHistory = async (req, res) => {
                         { companyId: { $in: companyIds } },
                         { company: { $in: companyIds } },
                         { 'details.companyId': { $in: companyIds } },
-                        { 'details.company': { $in: companyIds } },
-                        {
-                            $and: [
-                                { companyId: { $exists: false } },
-                                { company: { $exists: false } },
-                                { 'details.companyId': { $exists: false } },
-                                { 'details.company': { $exists: false } }
-                            ]
-                        }
+                        { 'details.company': { $in: companyIds } }
                     ]
                 },
                 {

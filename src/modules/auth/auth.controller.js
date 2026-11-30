@@ -314,7 +314,7 @@ const loginUser = async (req, res) => {
             : null;
 
         const dossierProfile = await EmployeeProfile.findOne({ user: user._id })
-            .select('personal contact employment hris documentSubmissionStatus documents +identity.aadhaarNumber +identity.panNumber')
+            .select('personal contact employment hris documentSubmissionStatus documents pendingUpdates +identity.aadhaarNumber +identity.panNumber')
             .lean();
         const dossierStatus = checkDossierCompleteness(dossierProfile || {});
 

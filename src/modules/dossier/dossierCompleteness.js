@@ -28,50 +28,68 @@ const MANDATORY_FIELDS = [
     { section: 'Emergency Contact',  label: 'Emergency Contact Name',  check: (p) => Boolean(p?.contact?.emergencyContact?.name?.trim()) },
     { section: 'Emergency Contact',  label: 'Emergency Contact Phone', check: (p) => Boolean(p?.contact?.emergencyContact?.phone?.trim()) },
 
-    // Mandatory Documents
-    { section: 'Mandatory Documents', label: 'Aadhaar Card (Front)',   check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'aadhaar card (front)' && !d?.isDeleted) },
-    { section: 'Mandatory Documents', label: 'Aadhaar Card (Back)',    check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'aadhaar card (back)' && !d?.isDeleted) },
-    { section: 'Mandatory Documents', label: 'Pan Card',               check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'pan card' && !d?.isDeleted) },
-    { section: 'Mandatory Documents', label: 'Recent Photograph',      check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'recent passport-size photograph' && !d?.isDeleted) },
-    { section: 'Mandatory Documents', label: '10th Marksheet / Cert',  check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === '10th marksheet / certificate' && !d?.isDeleted) },
-    { section: 'Mandatory Documents', label: '12th Marksheet / Cert',  check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === '12th marksheet / certificate' && !d?.isDeleted) },
-    { section: 'Mandatory Documents', label: 'Graduation Certificate', check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'graduation marksheet / certificate' && !d?.isDeleted) },
+    // Mandatory Documents (uploaded and not rejected)
+    { section: 'Mandatory Documents', label: 'Aadhaar Card (Front)',   check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'aadhaar card (front)' && !d?.isDeleted && d?.verificationStatus !== 'Rejected') },
+    { section: 'Mandatory Documents', label: 'Aadhaar Card (Back)',    check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'aadhaar card (back)' && !d?.isDeleted && d?.verificationStatus !== 'Rejected') },
+    { section: 'Mandatory Documents', label: 'Pan Card',               check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'pan card' && !d?.isDeleted && d?.verificationStatus !== 'Rejected') },
+    { section: 'Mandatory Documents', label: 'Recent Photograph',      check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'recent passport-size photograph' && !d?.isDeleted && d?.verificationStatus !== 'Rejected') },
+    { section: 'Mandatory Documents', label: '10th Marksheet / Cert',  check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === '10th marksheet / certificate' && !d?.isDeleted && d?.verificationStatus !== 'Rejected') },
+    { section: 'Mandatory Documents', label: '12th Marksheet / Cert',  check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === '12th marksheet / certificate' && !d?.isDeleted && d?.verificationStatus !== 'Rejected') },
+    { section: 'Mandatory Documents', label: 'Graduation Certificate', check: (p) => p?.documents?.some(d => d?.title?.toLowerCase() === 'graduation marksheet / certificate' && !d?.isDeleted && d?.verificationStatus !== 'Rejected') },
 ];
+
+const mergeProfileForCompleteness = (profile = {}) => {
+    const pending = profile?.pendingUpdates;
+    if (!pending || typeof pending !== 'object') return profile;
+    return {
+        ...profile,
+        personal: { ...(profile.personal || {}), ...(pending.personal || {}) },
+        contact: {
+            ...(profile.contact || {}),
+            ...(pending.contact || {}),
+            emergencyContact: {
+                ...(profile.contact?.emergencyContact || {}),
+                ...(pending.contact?.emergencyContact || {})
+            }
+        },
+        employment: { ...(profile.employment || {}), ...(pending.employment || {}) },
+        identity: { ...(profile.identity || {}), ...(pending.identity || {}) }
+    };
+};
 
 /**
  * @param {object} employeeProfile  A plain EmployeeProfile document (lean / toObject)
  * @returns {{ isComplete: boolean, missingSections: string[], missingFields: {section:string, label:string}[] }}
  */
 const checkDossierCompleteness = (employeeProfile) => {
-    // Check if HRIS details form has been submitted/declared for approval
-    const hrisSubmitted = employeeProfile?.hris?.isDeclared === true ||
-                          ['Pending Approval', 'Approved'].includes(employeeProfile?.hris?.status);
+    const effectiveProfile = mergeProfileForCompleteness(employeeProfile || {});
 
-    // Check if documents have been submitted for approval
-    const docsSubmitted = ['Submitted', 'Approved'].includes(employeeProfile?.documentSubmissionStatus);
+    // Check if EIS details form has been submitted/declared for approval (Draft or Rejected -> false)
+    const hrisSubmitted = effectiveProfile?.hris?.isDeclared === true ||
+                          ['Pending Approval', 'Approved'].includes(effectiveProfile?.hris?.status);
 
-    // If both are submitted/approved, unlock immediately!
-    if (hrisSubmitted && docsSubmitted) {
-        return {
-            isComplete: true,
-            missingSections: [],
-            missingFields: []
-        };
-    }
+    // Check if any active document is rejected or document submission has changes requested
+    const activeDocs = Array.isArray(effectiveProfile?.documents)
+        ? effectiveProfile.documents.filter((d) => !d?.isDeleted)
+        : [];
+    const hasRejectedDocument = activeDocs.some((d) => d?.verificationStatus === 'Rejected') ||
+                                effectiveProfile?.documentSubmissionStatus === 'Changes Requested';
 
-    const missingFields = MANDATORY_FIELDS.filter((field) => !field.check(employeeProfile));
+    const missingFields = MANDATORY_FIELDS.filter((field) => !field.check(effectiveProfile));
 
     if (!hrisSubmitted) {
         missingFields.push({
             section: 'Submission Required',
-            label: 'Submit Dossier details for approval'
+            label: effectiveProfile?.hris?.status === 'Rejected'
+                ? 'Resubmit rejected EIS details for approval'
+                : 'Submit EIS details for approval'
         });
     }
 
-    if (!docsSubmitted) {
+    if (hasRejectedDocument) {
         missingFields.push({
-            section: 'Submission Required',
-            label: 'Submit Mandatory Documents for approval'
+            section: 'Mandatory Documents',
+            label: 'Re-upload rejected document(s)'
         });
     }
 

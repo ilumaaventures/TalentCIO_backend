@@ -6,10 +6,11 @@ const { dispatchEmployeeWebhook } = require('../../payroll/payrollIntegration.se
 exports.getHRISRequests = async (req, res) => {
     try {
         const canApprove = hasPermission(req.user, 'dossier.approve');
+        const canView = hasPermission(req.user, 'dossier.view');
         const isAdmin = checkIsAdmin(req.user);
 
-        if (!canApprove && !isAdmin) {
-            return res.status(403).json({ message: 'Access denied. Missing dossier.approve permission.' });
+        if (!canApprove && !canView && !isAdmin) {
+            return res.status(403).json({ message: 'Access denied. Missing dossier.approve or dossier.view permission.' });
         }
 
         console.log('[getHRISRequests] User:', req.user?.email, 'companyId:', req.companyId, 'permissions:', req.user?.permissions);
@@ -86,7 +87,17 @@ exports.approveHRIS = async (req, res) => {
 
             if (pending.personal) profile.personal = { ...(profile.personal?.toObject?.() || {}), ...pending.personal };
             if (pending.identity) profile.identity = { ...(profile.identity?.toObject?.() || {}), ...pending.identity };
-            if (pending.contact) profile.contact = { ...(profile.contact?.toObject?.() || {}), ...pending.contact };
+            if (pending.contact) {
+                const liveContact = profile.contact?.toObject?.() || {};
+                profile.contact = {
+                    ...liveContact,
+                    ...pending.contact,
+                    emergencyContact: {
+                        ...(liveContact.emergencyContact || {}),
+                        ...(pending.contact?.emergencyContact || {})
+                    }
+                };
+            }
             if (pending.family) profile.family = { ...(profile.family?.toObject?.() || {}), ...pending.family };
             if (pending.employment) profile.employment = { ...(profile.employment?.toObject?.() || {}), ...pending.employment };
             if (pending.compensation) {
@@ -168,6 +179,7 @@ exports.rejectHRIS = async (req, res) => {
         await profile.save();
 
         await logDossierActivity({
+            action: 'REJECT_HRIS',
             performedBy: req.user._id,
             companyId: req.companyId,
             details: {
