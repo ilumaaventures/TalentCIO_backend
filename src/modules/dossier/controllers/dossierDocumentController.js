@@ -106,8 +106,11 @@ exports.addDocument = async (req, res) => {
             });
         }
 
-        syncDocumentSubmissionStatus(profile);
-        reopenDocumentSubmission(profile);
+        if (!isAdmin) {
+            reopenDocumentSubmission(profile);
+        } else {
+            syncDocumentSubmissionStatus(profile);
+        }
 
         if (!isAdmin && profile.hris && (profile.hris.isDeclared || profile.hris.status !== 'Draft')) {
             profile.hris.isDeclared = false;
@@ -170,8 +173,11 @@ exports.deleteDocument = async (req, res) => {
         doc.deletedBy = req.user._id;
         doc.deletedAt = new Date();
 
-        syncDocumentSubmissionStatus(profile);
-        reopenDocumentSubmission(profile);
+        if (!isAdmin) {
+            reopenDocumentSubmission(profile);
+        } else {
+            syncDocumentSubmissionStatus(profile);
+        }
 
         if (!isAdmin && profile.hris && (profile.hris.isDeclared || profile.hris.status !== 'Draft')) {
             profile.hris.isDeclared = false;
@@ -436,10 +442,11 @@ exports.submitDocuments = async (req, res) => {
             return res.status(400).json({ message: 'No documents to submit.' });
         }
 
-        profile.documentSubmissionStatus = 'Submitted';
         activeDocuments.forEach((doc) => {
             doc.verificationStatus = normalizeDocumentWorkflowStatus(doc.verificationStatus);
         });
+        const allVerified = activeDocuments.every((doc) => doc.verificationStatus === 'Verified');
+        profile.documentSubmissionStatus = allVerified ? 'Approved' : 'Submitted';
 
         await profile.save();
 

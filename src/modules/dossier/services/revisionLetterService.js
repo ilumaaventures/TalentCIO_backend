@@ -425,8 +425,9 @@ const buildRevisionLetterData = ({ user, profile, revision, company, config }) =
     const hrName = hrUser.firstName ? `${hrUser.firstName} ${hrUser.lastName || ''}`.trim() : 'Authorized Signatory';
     const hrDesignation = hrUser.designation || 'Human Resources';
 
-    const empPermAddr = profile?.personalDetails?.permanentAddress || profile?.personalDetails?.currentAddress || {};
-    const addressStr = [empPermAddr.line1, empPermAddr.line2].filter(Boolean).join(', ') || profile?.address || '—';
+    const addresses = Array.isArray(profile?.contact?.addresses) ? profile.contact.addresses : [];
+    const empPermAddr = addresses.find((a) => a.type === 'Permanent') || addresses.find((a) => a.type === 'Current') || {};
+    const addressStr = [empPermAddr.line1, empPermAddr.addressLine2 || empPermAddr.line2].filter(Boolean).join(', ') || profile?.address || '—';
     const cityStr = empPermAddr.city || '—';
 
     const renderData = {
@@ -449,7 +450,7 @@ const buildRevisionLetterData = ({ user, profile, revision, company, config }) =
         employee_address: addressStr,
         employee_city: cityStr,
         employee_email: user.email || profile?.contact?.workEmail || '—',
-        employee_phone: user.phone || profile?.personalDetails?.phone || '—',
+        employee_phone: user.phone || profile?.contact?.mobileNumber || '—',
         annual_ctc: formatCurrency(breakupDetails.annualCTC),
         annual_salary: formatCurrency(breakupDetails.annualCTC),
         monthly_gross: formatCurrency(breakupDetails.monthlyGross),

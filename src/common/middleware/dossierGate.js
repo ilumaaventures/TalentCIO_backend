@@ -36,7 +36,7 @@ const dossierGate = async (req, res, next) => {
 
         // --- Fetch dossier ---
         const profile = await EmployeeProfile.findOne({ user: user._id })
-            .select('personal contact employment hris documentSubmissionStatus documents +identity.aadhaarNumber +identity.panNumber')
+            .select('personal contact employment hris documentSubmissionStatus documents pendingUpdates +identity.aadhaarNumber +identity.panNumber')
             .lean();
 
         // If no dossier exists at all, treat as incomplete

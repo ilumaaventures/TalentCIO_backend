@@ -1598,6 +1598,19 @@ const getCompanyRevisions = async (req, res) => {
 const getEmployeeLeaveBalances = async (req, res) => {
     try {
         const { id: employeeId } = req.params;
+        const isSelf = String(req.user._id) === String(employeeId);
+        const isAdmin = checkIsAdmin(req.user);
+
+        if (!isAdmin && !isSelf) {
+            const canViewOthers = hasPermission(req.user, 'employee.revision.view.others') ||
+                hasPermission(req.user, 'employee.revision.manage') ||
+                hasPermission(req.user, 'employee.revision.create') ||
+                hasPermission(req.user, 'employee.revision.update');
+            if (!canViewOthers) {
+                return res.status(403).json({ message: 'Access denied: You do not have permission to view other employees\' leave balances' });
+            }
+        }
+
         const currentYear = new Date().getFullYear();
 
         const user = await User.findOne({ _id: employeeId, companyId: req.companyId }).select('_id firstName lastName email employmentType');
@@ -1950,6 +1963,29 @@ const sendRevisionLetter = async (req, res) => {
 const downloadRevisionLetter = async (req, res) => {
     try {
         const { id: employeeId, revisionId } = req.params;
+        const isSelf = String(req.user._id) === String(employeeId);
+        const isAdmin = checkIsAdmin(req.user);
+
+        if (!isAdmin) {
+            if (isSelf) {
+                const canViewSelf = hasPermission(req.user, 'employee.revision.view.self') ||
+                    hasPermission(req.user, 'employee.revision.manage') ||
+                    hasPermission(req.user, 'payroll.salary.manage') ||
+                    hasPermission(req.user, 'payroll.salary.view');
+                if (!canViewSelf) {
+                    return res.status(403).json({ message: 'Access denied: You do not have permission to download your revision letter' });
+                }
+            } else {
+                const canViewOthers = hasPermission(req.user, 'employee.revision.view.others') ||
+                    hasPermission(req.user, 'employee.revision.manage') ||
+                    hasPermission(req.user, 'payroll.salary.manage') ||
+                    hasPermission(req.user, 'payroll.salary.view');
+                if (!canViewOthers) {
+                    return res.status(403).json({ message: 'Access denied: You do not have permission to download other employees\' revision letters' });
+                }
+            }
+        }
+
         const templateId = req.query.templateId || req.body?.templateId || null;
         const customContent = req.query.customContent || req.body?.customContent || null;
 

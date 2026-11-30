@@ -789,6 +789,10 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
       pfEmployee = roundAmount(proratedPfBase * config.pfRate);
       pfEmployer = roundAmount(proratedPfBase * config.pfEmployerRate);
     }
+    const vpfPct = Number(employee.vpfPercent ?? master.vpfPercent ?? 0);
+    if (vpfPct > 0 && proratedBasic > 0) {
+      pfEmployee = roundAmount(pfEmployee + proratedBasic * (vpfPct / 100));
+    }
   }
 
   const periodRatio = workingDays > 0 ? Math.min(paidDays / workingDays, 1) : 1;

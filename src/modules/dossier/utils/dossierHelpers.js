@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const OnboardingEmployee = require('../../onboarding/model/onboardingEmployee.model');
 const Company = require('../../company/company.model');
+const User = require('../../user/user.model');
 const {
     DOCUMENT_PENDING_REVIEW_STATUS,
     normalizeDocumentWorkflowStatus,
@@ -83,6 +84,16 @@ const hasModifiedSensitiveField = (oldData, newData, keys) => {
             }
             continue;
         }
+
+        const unwrapRef = (val) => {
+            if (val && typeof val === 'object' && !(val instanceof Date) && val._id !== undefined) {
+                return val._id;
+            }
+            return val;
+        };
+
+        oldVal = unwrapRef(oldVal);
+        newVal = unwrapRef(newVal);
 
         const oldStr = oldVal !== undefined && oldVal !== null ? String(oldVal).trim() : '';
         const newStr = newVal !== undefined && newVal !== null ? String(newVal).trim() : '';
@@ -637,7 +648,7 @@ const getHRISApprovers = async (companyId, excludeUserId) => {
                 return true;
             }
 
-            if (permissionIdStr && role.permissions && role.permissions.some(p => p._id.toString() === permissionIdStr || p.key === 'dossier.approve')) {
+            if (permissionIdStr && role.permissions && role.permissions.some(p => p._id.toString() === permissionIdStr || p.key === 'dossier.approve' || p.key === '*')) {
                 return true;
             }
 
@@ -659,10 +670,35 @@ const getHRISApprovers = async (companyId, excludeUserId) => {
             }
         }
 
+        const orConditions = [
+            { roles: { $in: Array.from(authorizedRoleIds) } },
+            { hasAllPermissions: true },
+            { permissions: { $in: ['dossier.approve', '*'] } }
+        ];
+
+        if (excludeUserId) {
+            try {
+                const EmployeeProfile = mongoose.model('EmployeeProfile');
+                const [targetUser, targetProfile] = await Promise.all([
+                    User.findById(excludeUserId).select('reportingManagers').lean(),
+                    EmployeeProfile.findOne({ user: excludeUserId, companyId }).select('employment.reportingManager').lean()
+                ]);
+                const managerIds = [
+                    ...(Array.isArray(targetUser?.reportingManagers) ? targetUser.reportingManagers : []),
+                    ...(targetProfile?.employment?.reportingManager ? [targetProfile.employment.reportingManager] : [])
+                ].filter(Boolean);
+                if (managerIds.length > 0) {
+                    orConditions.push({ _id: { $in: managerIds } });
+                }
+            } catch (mgrErr) {
+                console.warn('[dossierController] getHRISApprovers manager lookup warning:', mgrErr.message);
+            }
+        }
+
         const query = {
             companyId,
             isActive: true,
-            roles: { $in: Array.from(authorizedRoleIds) }
+            $or: orConditions
         };
         if (excludeUserId) {
             query._id = { $ne: excludeUserId };

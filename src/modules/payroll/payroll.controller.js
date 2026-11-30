@@ -735,6 +735,10 @@ exports.getActivePayrollEmployees = async (req, res) => {
           ptEnabled: source.ptEnabled,
           lwfEnabled: source.lwfEnabled,
           gratuityEnabled: source.gratuityEnabled,
+          ltaEnabled: source.ltaEnabled ?? rawBreakup.ltaEnabled ?? true,
+          includePfInCTC: source.includePfInCTC ?? rawBreakup.includePfInCTC ?? false,
+          includeGratuityInCTC: source.includeGratuityInCTC ?? rawBreakup.includeGratuityInCTC ?? true,
+          vpfPercent: Number(rawBreakup.vpfPercent ?? comp.salaryBreakup?.vpfPercent ?? 0),
           insuranceEnabled: source.insuranceEnabled ?? (Number(rawBreakup.insuranceAmount || comp.insuranceAmount || 0) > 0),
           insuranceDeductFromFlexi: source.insuranceDeductFromFlexi ?? rawBreakup.insuranceDeductFromFlexi ?? true,
           insuranceAmount: Number(rawBreakup.insuranceAmount || comp.insuranceAmount || 0),
@@ -754,6 +758,7 @@ exports.getActivePayrollEmployees = async (req, res) => {
           lta: snapshot.lta || 0,
           conveyance: snapshot.conveyance || 0,
           medicalAllowance: snapshot.medicalAllowance || 0,
+          customEarnings: existing?.earnings?.otherEarnings || snapshot.customAllowances || rawBreakup.customAllowances || [],
           ...(snapshot.earningsMap || {}),
           ...(snapshot.earnings || {}),
           totalEarnings: snapshot.totalEarnings || snapshot.grossSalary || 0
@@ -771,6 +776,8 @@ exports.getActivePayrollEmployees = async (req, res) => {
           lwfEmployee: snapshot.lwfEmployee || 0,
           loanDeduction: snapshot.loanDeduction || 0,
           advanceDeduction: snapshot.advanceDeduction || 0,
+          customDeductions: existing?.deductions?.otherDeductions || snapshot.customDeductions || rawBreakup.customDeductions || [],
+          ...(snapshot.deductionsMap || {}),
           totalDeductions: snapshot.totalDeductions || 0
         },
         employerContributions: {
@@ -891,6 +898,15 @@ exports.processPayroll = async (req, res) => {
       const variablePayInput = emp.variablePay || {};
       const deductionsInput = emp.deductions || {};
       const earningsInput = emp.earnings || {};
+      const componentOverrides = (emp.componentOverrides && typeof emp.componentOverrides === 'object') ? emp.componentOverrides : {};
+      const otherEarnings = Array.isArray(earningsInput.otherEarnings)
+        ? earningsInput.otherEarnings.filter(e => e && String(e.name || '').trim() !== '').map(e => ({ name: String(e.name).trim(), amount: Number(e.amount) || 0 }))
+        : [];
+      const otherDeductions = Array.isArray(deductionsInput.otherDeductions)
+        ? deductionsInput.otherDeductions.filter(d => d && String(d.name || '').trim() !== '').map(d => ({ name: String(d.name).trim(), amount: Number(d.amount) || 0 }))
+        : [];
+      const otherEarningsSum = otherEarnings.reduce((acc, e) => acc + e.amount, 0);
+      const otherDeductionsSum = otherDeductions.reduce((acc, d) => acc + d.amount, 0);
       const reimbursements = Array.isArray(emp.reimbursements) ? emp.reimbursements : [];
       const totalReimbursementApproved = reimbursements.reduce((acc, r) => acc + (Number(r.approved) || 0), 0);
 
@@ -910,6 +926,7 @@ exports.processPayroll = async (req, res) => {
 
       const source = {
         ...rawBreakup,
+        ...componentOverrides,
         _id: user._id,
         monthlyCTC,
         annualCTC,
@@ -923,6 +940,12 @@ exports.processPayroll = async (req, res) => {
         ptEnabled: empFlags.ptEnabled ?? comp.salaryBreakup?.ptEnabled ?? rawBreakup.ptEnabled ?? true,
         lwfEnabled: empFlags.lwfEnabled ?? comp.salaryBreakup?.lwfEnabled ?? rawBreakup.lwfEnabled ?? true,
         gratuityEnabled: empFlags.gratuityEnabled ?? comp.salaryBreakup?.gratuityEnabled ?? rawBreakup.gratuityEnabled ?? true,
+        ltaEnabled: empFlags.ltaEnabled ?? comp.salaryBreakup?.ltaEnabled ?? rawBreakup.ltaEnabled ?? true,
+        includePfInCTC: empFlags.includePfInCTC ?? comp.salaryBreakup?.includePfInCTC ?? rawBreakup.includePfInCTC ?? false,
+        includeGratuityInCTC: empFlags.includeGratuityInCTC ?? comp.salaryBreakup?.includeGratuityInCTC ?? rawBreakup.includeGratuityInCTC ?? true,
+        vpfPercent: empFlags.vpfPercent !== undefined ? Number(empFlags.vpfPercent) : Number(rawBreakup.vpfPercent || 0),
+        insuranceAmount: empFlags.insuranceAmount !== undefined ? Number(empFlags.insuranceAmount) : Number(rawBreakup.insuranceAmount || comp.insuranceAmount || 0),
+        employerNPS: empFlags.employerNPS !== undefined ? Number(empFlags.employerNPS) : Number(rawBreakup.employerNPS || comp.employerNPS || 0),
         basicPercent: Number(rawBasicPct) > 1 ? Number(rawBasicPct) / 100 : Number(rawBasicPct),
         hraPercent: Number(rawHraPct) > 1 ? Number(rawHraPct) / 100 : Number(rawHraPct),
         salaryStructure: rawBreakup
@@ -939,13 +962,14 @@ exports.processPayroll = async (req, res) => {
 
       const snapshot = buildPayrollSnapshot(source, config, { workingDays, paidDays, lop, hoursWorked }, adj, month, year);
 
-      const totalEarnings = Number(((snapshot.totalEarnings || 0) + overtime).toFixed(2));
+      const totalEarnings = Number(((snapshot.totalEarnings || 0) + overtime + otherEarningsSum).toFixed(2));
       const totalVariablePay = Number((joiningBonus + incentive + specialBonus + otherAllowanceArrear).toFixed(2));
       const tdsVal = deductionsInput.tds !== undefined && deductionsInput.tds !== '' ? Number(deductionsInput.tds) : (snapshot.tds || 0);
       const ptVal = deductionsInput.professionalTax !== undefined && deductionsInput.professionalTax !== '' && Number(deductionsInput.professionalTax) >= 0 && empFlags.manualPtOverride
         ? Number(deductionsInput.professionalTax)
         : (snapshot.professionalTax || 0);
-      const totalDeductions = Number(((snapshot.pfEmployee || 0) + (snapshot.esiEmployee || 0) + ptVal + tdsVal + (snapshot.lwfEmployee || 0) + loanDeduction + advanceDeduction).toFixed(2));
+      const dynamicGrossDeductions = Number(snapshot.dynamicGrossDeductionsSum || 0);
+      const totalDeductions = Number(((snapshot.pfEmployee || 0) + (snapshot.esiEmployee || 0) + ptVal + tdsVal + (snapshot.lwfEmployee || 0) + loanDeduction + advanceDeduction + otherDeductionsSum + dynamicGrossDeductions).toFixed(2));
       const netSalary = Math.max(0, Number(((totalEarnings + totalVariablePay + totalReimbursementApproved) - totalDeductions).toFixed(2)));
 
       const updateData = {
@@ -976,6 +1000,8 @@ exports.processPayroll = async (req, res) => {
           overtime,
           conveyance: snapshot.conveyance || 0,
           medicalAllowance: snapshot.medicalAllowance || 0,
+          otherEarnings,
+          earningsMap: snapshot.earningsMap || {},
           totalEarnings
         },
         employerContributions: {
@@ -1002,6 +1028,8 @@ exports.processPayroll = async (req, res) => {
           lwfEmployee: snapshot.lwfEmployee || 0,
           loanDeduction,
           advanceDeduction,
+          otherDeductions,
+          deductionsMap: snapshot.deductionsMap || {},
           totalDeductions
         },
         totalPayable: totalEarnings + totalVariablePay,
@@ -1115,6 +1143,7 @@ exports.previewPayroll = async (req, res) => {
 
     const source = {
       ...rawBreakup,
+      ...(adjustments.componentOverrides && typeof adjustments.componentOverrides === 'object' ? adjustments.componentOverrides : {}),
       _id: user._id,
       employeeId: user.employeeCode || String(user._id),
       employeeCode: user.employeeCode || '',
@@ -1135,6 +1164,12 @@ exports.previewPayroll = async (req, res) => {
       ptEnabled: adjustments.ptEnabled !== undefined ? adjustments.ptEnabled : (comp.salaryBreakup?.ptEnabled ?? rawBreakup.ptEnabled ?? true),
       lwfEnabled: adjustments.lwfEnabled !== undefined ? adjustments.lwfEnabled : (comp.salaryBreakup?.lwfEnabled ?? rawBreakup.lwfEnabled ?? true),
       gratuityEnabled: adjustments.gratuityEnabled !== undefined ? adjustments.gratuityEnabled : (comp.salaryBreakup?.gratuityEnabled ?? rawBreakup.gratuityEnabled ?? true),
+      ltaEnabled: adjustments.ltaEnabled !== undefined ? adjustments.ltaEnabled : (comp.salaryBreakup?.ltaEnabled ?? rawBreakup.ltaEnabled ?? true),
+      includePfInCTC: adjustments.includePfInCTC !== undefined ? adjustments.includePfInCTC : (comp.salaryBreakup?.includePfInCTC ?? rawBreakup.includePfInCTC ?? false),
+      includeGratuityInCTC: adjustments.includeGratuityInCTC !== undefined ? adjustments.includeGratuityInCTC : (comp.salaryBreakup?.includeGratuityInCTC ?? rawBreakup.includeGratuityInCTC ?? true),
+      vpfPercent: adjustments.vpfPercent !== undefined ? Number(adjustments.vpfPercent) : Number(rawBreakup.vpfPercent || 0),
+      insuranceAmount: adjustments.insuranceAmount !== undefined ? Number(adjustments.insuranceAmount) : Number(rawBreakup.insuranceAmount || comp.insuranceAmount || 0),
+      employerNPS: adjustments.employerNPS !== undefined ? Number(adjustments.employerNPS) : Number(rawBreakup.employerNPS || comp.employerNPS || 0),
       basicPercent: Number(rawPrevBasicPct) > 1 ? Number(rawPrevBasicPct) / 100 : Number(rawPrevBasicPct),
       hraPercent: Number(rawPrevHraPct) > 1 ? Number(rawPrevHraPct) / 100 : Number(rawPrevHraPct),
       salaryStructure: rawBreakup

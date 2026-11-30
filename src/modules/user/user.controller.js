@@ -819,7 +819,7 @@ const getMyself = async (req, res) => {
                     .lean(),
             analyticsViewerCountPromise,
             EmployeeProfile.findOne({ user: req.user._id })
-                .select('personal contact employment hris documentSubmissionStatus documents +identity.aadhaarNumber +identity.panNumber')
+                .select('personal contact employment hris documentSubmissionStatus documents pendingUpdates +identity.aadhaarNumber +identity.panNumber')
                 .lean()
         ]);
 
