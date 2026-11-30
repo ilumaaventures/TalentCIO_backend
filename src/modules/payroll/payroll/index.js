@@ -806,9 +806,8 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
   const computedPT = (ptEnabled && employee.ptState && totalProratedEarnings > 0) ? getMonthlyPT(employee.ptState, totalProratedEarnings, month) : 0;
   const professionalTax = (ptEnabled && totalProratedEarnings > 0) ? (manualPT > 0 ? manualPT : computedPT) : 0;
 
-  const isLwfMonth = !month || (Number(month) % 6 === 0);
-  const lwfEmployer = (master.lwfEnabled && isLwfMonth && master.monthlyCTC > 0 && totalProratedEarnings > 0) ? roundAmount(config.lwfEmployer) : 0;
-  const lwfEmployee = (master.lwfEnabled && isLwfMonth && master.monthlyCTC > 0 && totalProratedEarnings > 0) ? roundAmount(config.lwfEmployee) : 0;
+  const lwfEmployer = (master.lwfEnabled && master.monthlyCTC > 0 && totalProratedEarnings > 0) ? roundAmount(config.lwfEmployer) : 0;
+  const lwfEmployee = (master.lwfEnabled && master.monthlyCTC > 0 && totalProratedEarnings > 0) ? roundAmount(config.lwfEmployee) : 0;
   const gratuity = (master.gratuityEnabled && master.monthlyCTC > 0 && proratedBasic > 0) ? roundAmount(proratedBasic * config.gratuityRate) : 0;
 
   const tds = (master.tds && master.monthlyCTC > 0) ? master.tds : (adjustments.tds !== undefined && adjustments.tds !== '' ? Number(adjustments.tds) : 0);
