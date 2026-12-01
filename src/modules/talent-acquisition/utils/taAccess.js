@@ -212,9 +212,51 @@ const isCandidateRoundAssignee = (candidate, user, roundId = null) => {
     });
 };
 
+const getAcceptedSharedTenantEntry = (hiringRequest, companyId) => {
+    if (!hiringRequest || !companyId || !Array.isArray(hiringRequest.sharedTenants)) {
+        return null;
+    }
+
+    const targetCompanyId = normalizeId(companyId);
+    if (!targetCompanyId || normalizeId(hiringRequest.companyId) === targetCompanyId) {
+        return null;
+    }
+
+    const shareEntry = hiringRequest.sharedTenants.find(
+        (st) => normalizeId(st?.companyId) === targetCompanyId
+    );
+    if (!shareEntry || ['Pending', 'Rejected'].includes(shareEntry.status)) {
+        return null;
+    }
+
+    return shareEntry;
+};
+
 const canAccessHiringRequestForCapability = async (hiringRequest, user, capability = TA_CAPABILITIES.VIEW, companyId = null) => {
     if (!hiringRequest || !user?._id) {
         return false;
+    }
+
+    const sharedEntry = getAcceptedSharedTenantEntry(hiringRequest, companyId);
+    if (sharedEntry) {
+        if (sharedEntry.accessLevel === 'view_only' && capability !== TA_CAPABILITIES.VIEW) {
+            return false;
+        }
+
+        const hasTenantPermission = isHiringRequestAdmin(user)
+            || hasUnrestrictedCandidateCapabilityPermission(user, capability)
+            || hasCapabilityPermission(user, capability);
+
+        if (!hasTenantPermission) {
+            return false;
+        }
+
+        return matchesTABacHiringRequest({
+            companyId: companyId || hiringRequest.companyId,
+            user,
+            hiringRequest,
+            action: getTABacActionForCapability(capability)
+        });
     }
 
     if (isHiringRequestAdmin(user) || hasUnrestrictedCandidateCapabilityPermission(user, capability)) {
@@ -302,9 +344,12 @@ const canAccessCandidateThroughHiringRequest = async ({
     if (!resolvedHiringRequest) {
         resolvedHiringRequest = await HiringRequest.findOne({
             _id: candidate.hiringRequestId?._id || candidate.hiringRequestId,
-            companyId
+            $or: [
+                { companyId },
+                { 'sharedTenants.companyId': companyId }
+            ]
         })
-            .select('createdBy ownership assignedUsers analyticsViewers client clientConfidential hiringDetails companyId')
+            .select('createdBy ownership assignedUsers analyticsViewers client clientConfidential hiringDetails sharedTenants companyId')
             .lean();
     }
 

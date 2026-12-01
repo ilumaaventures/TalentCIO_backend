@@ -647,8 +647,10 @@ exports.getActivePayrollEmployees = async (req, res) => {
         ...rawBreakup
       };
 
+      const isLockedExisting = Boolean(existing && (existing.status === 'approved' || existing.status === 'paid'));
+
       let snapshot;
-      if (existing) {
+      if (isLockedExisting) {
         snapshot = {
           basic: existing.earnings?.basic || 0,
           hra: existing.earnings?.hra || 0,
@@ -680,11 +682,22 @@ exports.getActivePayrollEmployees = async (req, res) => {
         };
       } else {
         const attInput = { workingDays, paidDays, lop, hoursWorked };
-        const totalReimbs = empReimbs.reduce((acc, r) => acc + (Number(r.approved) || 0), 0);
-        const adj = { reimbursements: totalReimbs, joiningBonus: autoJoiningBonus };
+        const totalReimbs = existing
+          ? (existing.totalReimbursementApproved ?? empReimbs.reduce((acc, r) => acc + (Number(r.approved) || 0), 0))
+          : empReimbs.reduce((acc, r) => acc + (Number(r.approved) || 0), 0);
+        const adj = {
+          reimbursements: totalReimbs,
+          joiningBonus: existing?.variablePay?.joiningBonus ?? autoJoiningBonus,
+          incentive: existing?.variablePay?.incentive || 0,
+          specialBonus: existing?.variablePay?.specialBonus || 0,
+          otherAllowanceArrear: existing?.variablePay?.otherAllowanceArrear || 0,
+          ...(existing?.deductions?.tds !== undefined ? { tds: existing.deductions.tds } : {})
+        };
         snapshot = buildPayrollSnapshot(source, config, attInput, adj, parsedMonth, parsedYear);
-        snapshot.reimbursements = empReimbs;
+        snapshot.reimbursements = existing?.reimbursements?.length ? existing.reimbursements : empReimbs;
         snapshot.totalReimbursementApproved = totalReimbs;
+        if (existing?.deductions?.loanDeduction) snapshot.loanDeduction = existing.deductions.loanDeduction;
+        if (existing?.deductions?.advanceDeduction) snapshot.advanceDeduction = existing.deductions.advanceDeduction;
       }
 
       const status = existing ? existing.status : 'unprocessed';
@@ -694,9 +707,11 @@ exports.getActivePayrollEmployees = async (req, res) => {
         else if (status === 'approved') approvedCount++;
         else if (status === 'paid') paidCount++;
 
-        totalNetPayout += (existing.netSalary || 0);
-        totalDeductions += (existing.deductions?.totalDeductions || 0);
-        totalEmployerCost += (existing.employerContributions?.grossTotalSalary || (existing.earnings?.totalEarnings + (existing.employerContributions?.pfEmployer || 0)));
+        totalNetPayout += (isLockedExisting ? (existing.netSalary || 0) : (snapshot.netSalary || 0));
+        totalDeductions += (isLockedExisting ? (existing.deductions?.totalDeductions || 0) : (snapshot.totalDeductions || 0));
+        totalEmployerCost += isLockedExisting
+          ? (existing.employerContributions?.grossTotalSalary || (existing.earnings?.totalEarnings + (existing.employerContributions?.pfEmployer || 0)))
+          : (snapshot.grossTotalSalary || ((snapshot.totalEarnings || 0) + (snapshot.pfEmployer || 0)));
       }
 
       return {
@@ -785,8 +800,8 @@ exports.getActivePayrollEmployees = async (req, res) => {
           esiEmployer: snapshot.esiEmployer || 0,
           gratuity: snapshot.gratuity || 0,
           lwfEmployer: snapshot.lwfEmployer || 0,
-          insuranceEmployer: existing?.employerContributions?.insuranceEmployer ?? snapshot.insurance ?? 0,
-          nps: existing?.employerContributions?.nps ?? snapshot.employerNPS ?? 0,
+          insuranceEmployer: isLockedExisting ? (existing.employerContributions?.insuranceEmployer ?? snapshot.insurance ?? 0) : (snapshot.insurance ?? 0),
+          nps: isLockedExisting ? (existing.employerContributions?.nps ?? snapshot.employerNPS ?? 0) : (snapshot.employerNPS ?? 0),
           grossTotalSalary: snapshot.grossTotalSalary || 0
         },
         annualBenefits: extractAnnualBenefits(rawBreakup),
@@ -948,7 +963,10 @@ exports.processPayroll = async (req, res) => {
         employerNPS: empFlags.employerNPS !== undefined ? Number(empFlags.employerNPS) : Number(rawBreakup.employerNPS || comp.employerNPS || 0),
         basicPercent: Number(rawBasicPct) > 1 ? Number(rawBasicPct) / 100 : Number(rawBasicPct),
         hraPercent: Number(rawHraPct) > 1 ? Number(rawHraPct) / 100 : Number(rawHraPct),
-        salaryStructure: rawBreakup
+        customAllowances: Array.isArray(earningsInput.otherEarnings) ? [] : rawBreakup.customAllowances,
+        salaryStructure: Array.isArray(earningsInput.otherEarnings)
+          ? { ...rawBreakup, customAllowances: [] }
+          : rawBreakup
       };
 
       const adj = {
@@ -1873,6 +1891,24 @@ exports.generatePayslip = async (req, res) => {
       if (earnings.overtime > 0) {
         earningsLineItems.push({ id: 'overtime', name: 'Overtime Pay', rate: earnings.overtime, monthly: earnings.overtime, arrear: '-', amount: earnings.overtime });
       }
+      if (earnings.earningsMap && typeof earnings.earningsMap === 'object') {
+        const standardKeys = new Set(['basic', 'hra', 'special', 'specialAllowance', 'flexi', 'flexiAmount', 'broadband', 'petrol', 'lta', 'conveyance', 'medical', 'medicalAllowance', 'overtime']);
+        Object.entries(earnings.earningsMap).forEach(([key, val]) => {
+          const amt = Number(val) || 0;
+          if (amt > 0 && !standardKeys.has(key) && !earningsLineItems.some(e => e.id === key)) {
+            const label = key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, ch => ch.toUpperCase());
+            earningsLineItems.push({ id: key, name: label, rate: amt, monthly: amt, arrear: '-', amount: amt });
+          }
+        });
+      }
+      if (Array.isArray(earnings.otherEarnings)) {
+        earnings.otherEarnings.forEach((oe, idx) => {
+          const amt = Number(oe?.amount) || 0;
+          if (amt > 0) {
+            earningsLineItems.push({ id: `other-earning-${idx}`, name: oe.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
+          }
+        });
+      }
     }
 
     const variablePay = payroll.variablePay || {};
@@ -1923,6 +1959,24 @@ exports.generatePayslip = async (req, res) => {
     }
     if (deductions.advanceDeduction > 0) {
       deductionsLineItems.push({ id: 'advance', name: 'Advance Deduction', amount: deductions.advanceDeduction });
+    }
+    if (deductions.deductionsMap && typeof deductions.deductionsMap === 'object') {
+      const standardDedKeys = new Set(['pf', 'pfEmployee', 'esi', 'esiEmployee', 'pt', 'professionalTax', 'tds', 'lwf', 'lwfEmployee', 'loan', 'loanDeduction', 'advance', 'advanceDeduction']);
+      Object.entries(deductions.deductionsMap).forEach(([key, val]) => {
+        const amt = Number(val) || 0;
+        if (amt > 0 && !standardDedKeys.has(key) && !deductionsLineItems.some(d => d.id === key)) {
+          const label = key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, ch => ch.toUpperCase());
+          deductionsLineItems.push({ id: key, name: label, amount: amt });
+        }
+      });
+    }
+    if (Array.isArray(deductions.otherDeductions)) {
+      deductions.otherDeductions.forEach((od, idx) => {
+        const amt = Number(od?.amount) || 0;
+        if (amt > 0) {
+          deductionsLineItems.push({ id: `other-deduction-${idx}`, name: od.name || 'Custom Deduction', amount: amt });
+        }
+      });
     }
 
     // 3. Build Employer Contributions

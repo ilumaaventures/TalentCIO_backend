@@ -120,7 +120,12 @@ const createCandidate = async (req, res) => {
             const shareEntry = (hiringRequest.sharedTenants || []).find(
                 st => String(st.companyId) === String(req.companyId)
             );
-            if (shareEntry?.accessLevel === 'view_only') {
+            if (!shareEntry || ['Pending', 'Rejected'].includes(shareEntry.status)) {
+                return res.status(403).json({
+                    message: 'Shared requisition access is not active.'
+                });
+            }
+            if (shareEntry.accessLevel === 'view_only') {
                 return res.status(403).json({
                     message: 'This shared requisition is configured as View Only. Adding candidates is disabled.'
                 });
@@ -999,7 +1004,7 @@ const updateCandidate = async (req, res) => {
                 const shareEntry = Array.isArray(hr.sharedTenants) && hr.sharedTenants.find(
                     st => String(st.companyId) === String(req.companyId)
                 );
-                if (shareEntry) {
+                if (shareEntry && !['Pending', 'Rejected'].includes(shareEntry.status)) {
                     if (shareEntry.accessLevel === 'view_only') {
                         return res.status(403).json({
                             message: 'This shared requisition is configured as View Only. Editing candidates is disabled.'
@@ -1167,7 +1172,7 @@ const deleteCandidate = async (req, res) => {
                 const shareEntry = Array.isArray(hr.sharedTenants) && hr.sharedTenants.find(
                     st => String(st.companyId) === String(req.companyId)
                 );
-                if (shareEntry) {
+                if (shareEntry && !['Pending', 'Rejected'].includes(shareEntry.status)) {
                     if (shareEntry.accessLevel === 'view_only') {
                         return res.status(403).json({
                             message: 'This shared requisition is configured as View Only. Deleting candidates is disabled.'
@@ -1189,7 +1194,7 @@ const deleteCandidate = async (req, res) => {
         if (candidate.isTransferredToOnboarding) {
             candidate.isTransferredToOnboarding = false;
             await candidate.save();
-            await OnboardingEmployee.deleteOne({ candidateId: id, companyId: req.companyId });
+            await OnboardingEmployee.deleteOne({ candidateId: id, companyId: candidate.companyId || req.companyId });
         }
 
         await candidate.softDelete(req.user._id);
