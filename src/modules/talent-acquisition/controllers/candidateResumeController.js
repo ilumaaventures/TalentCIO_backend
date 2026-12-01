@@ -11,10 +11,31 @@ const uploadResume = async (req, res) => {
 
         console.log('📤 Upload resume request for hiring request:', hiringRequestId);
 
-        // Verify hiring request exists
-        const hiringRequest = await HiringRequest.findOne({ _id: hiringRequestId, companyId: req.companyId });
+        // Verify hiring request exists (either directly owned or shared with this tenant)
+        const hiringRequest = await HiringRequest.findOne({
+            _id: hiringRequestId,
+            $or: [
+                { companyId: req.companyId },
+                { 'sharedTenants.companyId': req.companyId }
+            ]
+        });
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found' });
+        }
+
+        const isOwner = String(hiringRequest.companyId) === String(req.companyId);
+        if (!isOwner) {
+            const shareEntry = (hiringRequest.sharedTenants || []).find(
+                st => String(st.companyId) === String(req.companyId)
+            );
+            if (!shareEntry || ['Pending', 'Rejected'].includes(shareEntry.status)) {
+                return res.status(403).json({ message: 'Forbidden: Shared requisition access is not active' });
+            }
+            if (shareEntry.accessLevel === 'view_only') {
+                return res.status(403).json({
+                    message: 'This shared requisition is configured as View Only. Uploading resumes is disabled.'
+                });
+            }
         }
         const canManageHiringRequest = await canAccessHiringRequestForCapability(hiringRequest, req.user, TA_CAPABILITIES.EDIT, req.companyId);
         if (!canManageHiringRequest) {
