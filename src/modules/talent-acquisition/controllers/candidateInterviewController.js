@@ -101,6 +101,49 @@ const resolveSenderAccountDetails = async (companyId, requestedAccountId = null)
 const { TA_CAPABILITIES, buildAccessibleCandidateQuery } = require('../utils/candidateAccess');
 const { ensureCandidateCapability } = require('../utils/candidateAccess');
 
+/**
+ * Resolves a candidate by ID for the requesting tenant, including candidates
+ * belonging to requisitions shared with the requesting tenant (status !== Pending/Rejected).
+ */
+const findCandidateForTenant = async (candidateId, companyId, { requireWrite = false } = {}) => {
+    const ownCandidate = await Candidate.findOne({ _id: candidateId, companyId });
+    if (ownCandidate) {
+        return { candidate: ownCandidate, viewOnlyBlocked: false };
+    }
+
+    const candidateAny = await Candidate.findOne({ _id: candidateId });
+    if (!candidateAny || !candidateAny.hiringRequestId) {
+        return { candidate: null, viewOnlyBlocked: false };
+    }
+
+    const hr = await HiringRequest.findOne({
+        _id: candidateAny.hiringRequestId,
+        sharedTenants: {
+            $elemMatch: {
+                companyId,
+                status: { $nin: ['Pending', 'Rejected'] }
+            }
+        }
+    }).select('sharedTenants').lean();
+
+    if (!hr) {
+        return { candidate: null, viewOnlyBlocked: false };
+    }
+
+    const shareEntry = (hr.sharedTenants || []).find(
+        (st) => String(st.companyId) === String(companyId)
+    );
+    if (!shareEntry || ['Pending', 'Rejected'].includes(shareEntry.status)) {
+        return { candidate: null, viewOnlyBlocked: false };
+    }
+
+    if (requireWrite && shareEntry.accessLevel === 'view_only') {
+        return { candidate: null, viewOnlyBlocked: true };
+    }
+
+    return { candidate: candidateAny, viewOnlyBlocked: false };
+};
+
 const sendInterviewScheduleEmails = async ({
     companyId,
     candidate,
@@ -460,7 +503,10 @@ const addInterviewRound = async (req, res) => {
 
         const roundLevelName = String(levelName || 'Round 1').trim() || 'Round 1';
 
-        const candidate = await Candidate.findOne({ _id: id, companyId: req.companyId });
+        const { candidate, viewOnlyBlocked } = await findCandidateForTenant(id, req.companyId, { requireWrite: true });
+        if (viewOnlyBlocked) {
+            return res.status(403).json({ message: 'This shared requisition is configured as View Only. Scheduling interviews is disabled.' });
+        }
         if (!candidate) {
             return res.status(404).json({ message: 'Candidate not found' });
         }
@@ -513,7 +559,7 @@ const addInterviewRound = async (req, res) => {
         const savedRound = candidate.interviewRounds[candidate.interviewRounds.length - 1];
         const roundPhase = Number(savedRound?.phase) > 0 ? Number(savedRound.phase) : 1;
 
-        const updatedCandidate = await Candidate.findOne({ _id: id, companyId: req.companyId })
+        const updatedCandidate = await Candidate.findById(candidate._id)
             .populate('hiringRequestId', 'requestId client roleDetails')
             .populate('interviewRounds.assignedTo', 'firstName lastName email')
             .populate('interviewRounds.evaluatedBy', 'firstName lastName')
@@ -594,7 +640,10 @@ const updateInterviewRound = async (req, res) => {
         const { id, roundId } = req.params;
         const { levelName, assignAfterStage, assignedTo, scheduledDate, phase, customFields, emailTemplateId, emailAccountId, cc, bcc, sendEmail, sendCandidateEmail, sendInterviewerEmail, status, rating, feedback, evaluatedBy, customSubject, customHtmlBody } = req.body;
 
-        const candidate = await Candidate.findOne({ _id: id, companyId: req.companyId });
+        const { candidate, viewOnlyBlocked } = await findCandidateForTenant(id, req.companyId, { requireWrite: true });
+        if (viewOnlyBlocked) {
+            return res.status(403).json({ message: 'This shared requisition is configured as View Only. Scheduling interviews is disabled.' });
+        }
         if (!candidate) {
             return res.status(404).json({ message: 'Candidate not found' });
         }
@@ -627,7 +676,7 @@ const updateInterviewRound = async (req, res) => {
             candidate.phase2InterviewStatus = 'None';
             await candidate.save();
 
-            const updatedCandidate = await Candidate.findOne({ _id: id, companyId: req.companyId })
+            const updatedCandidate = await Candidate.findById(candidate._id)
                 .populate('hiringRequestId', 'requestId client roleDetails')
                 .populate('interviewRounds.assignedTo', 'firstName lastName email')
                 .populate('interviewRounds.evaluatedBy', 'firstName lastName');
@@ -676,7 +725,7 @@ const updateInterviewRound = async (req, res) => {
 
         await candidate.save();
 
-        const updatedCandidate = await Candidate.findOne({ _id: id, companyId: req.companyId })
+        const updatedCandidate = await Candidate.findById(candidate._id)
             .populate('hiringRequestId', 'requestId client roleDetails')
             .populate('interviewRounds.assignedTo', 'firstName lastName email')
             .populate('interviewRounds.evaluatedBy', 'firstName lastName')
@@ -740,7 +789,10 @@ const sendInterviewRoundEmail = async (req, res) => {
         const { id, roundId } = req.params;
         const { emailTemplateId, emailAccountId, cc, bcc, customFields, customSubject, customHtmlBody } = req.body;
 
-        const candidate = await Candidate.findOne({ _id: id, companyId: req.companyId });
+        const { candidate, viewOnlyBlocked } = await findCandidateForTenant(id, req.companyId, { requireWrite: true });
+        if (viewOnlyBlocked) {
+            return res.status(403).json({ message: 'This shared requisition is configured as View Only. Scheduling interviews is disabled.' });
+        }
         if (!candidate) {
             return res.status(404).json({ message: 'Candidate not found' });
         }
@@ -764,7 +816,7 @@ const sendInterviewRoundEmail = async (req, res) => {
         }
         await candidate.save();
 
-        const updatedCandidate = await Candidate.findOne({ _id: id, companyId: req.companyId })
+        const updatedCandidate = await Candidate.findById(candidate._id)
             .populate('hiringRequestId', 'requestId client roleDetails')
             .populate('interviewRounds.assignedTo', 'firstName lastName email')
             .populate('interviewRounds.evaluatedBy', 'firstName lastName');
@@ -817,13 +869,19 @@ const previewInterviewRoundEmail = async (req, res) => {
             }
         }
 
-        const candidate = await Candidate.findOne({ _id: id, companyId: req.companyId })
-            .populate('hiringRequestId', 'requestId client roleDetails')
-            .populate('interviewRounds.assignedTo', 'firstName lastName email');
+        const { candidate } = await findCandidateForTenant(id, req.companyId);
 
         if (!candidate) {
             return res.status(404).json({ message: 'Candidate not found' });
         }
+
+        const { hasAccess } = await ensureCandidateCapability(candidate, req.companyId, req.user, TA_CAPABILITIES.VIEW);
+        if (!hasAccess) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to preview emails for this candidate' });
+        }
+
+        await candidate.populate('hiringRequestId', 'requestId client roleDetails');
+        await candidate.populate('interviewRounds.assignedTo', 'firstName lastName email');
 
         const round = candidate.interviewRounds.id(roundId);
         if (!round) {
@@ -1028,7 +1086,10 @@ const deleteInterviewRound = async (req, res) => {
     try {
         const { id, roundId } = req.params;
 
-        const candidate = await Candidate.findOne({ _id: id, companyId: req.companyId });
+        const { candidate, viewOnlyBlocked } = await findCandidateForTenant(id, req.companyId, { requireWrite: true });
+        if (viewOnlyBlocked) {
+            return res.status(403).json({ message: 'This shared requisition is configured as View Only. Scheduling interviews is disabled.' });
+        }
         if (!candidate) {
             return res.status(404).json({ message: 'Candidate not found' });
         }
@@ -1134,7 +1195,10 @@ const evaluateInterviewRound = async (req, res) => {
             return res.status(400).json({ message: 'Feedback is required for evaluation' });
         }
 
-        const candidate = await Candidate.findOne({ _id: id, companyId: req.companyId });
+        const { candidate, viewOnlyBlocked } = await findCandidateForTenant(id, req.companyId, { requireWrite: true });
+        if (viewOnlyBlocked) {
+            return res.status(403).json({ message: 'This shared requisition is configured as View Only. Scheduling interviews is disabled.' });
+        }
         if (!candidate) {
             return res.status(404).json({ message: 'Candidate not found' });
         }
@@ -1194,7 +1258,7 @@ const evaluateInterviewRound = async (req, res) => {
 
             await candidate.save();
 
-            const updatedCandidate = await Candidate.findOne({ _id: id, companyId: req.companyId })
+            const updatedCandidate = await Candidate.findById(candidate._id)
                 .populate('hiringRequestId', 'requestId client roleDetails')
                 .populate('interviewRounds.assignedTo', 'firstName lastName email')
                 .populate('interviewRounds.evaluatedBy', 'firstName lastName');
@@ -1272,7 +1336,7 @@ const evaluateInterviewRound = async (req, res) => {
 
         await candidate.save();
 
-        const updatedCandidate = await Candidate.findOne({ _id: id, companyId: req.companyId })
+        const updatedCandidate = await Candidate.findById(candidate._id)
             .populate('interviewRounds.assignedTo', 'firstName lastName email')
             .populate('interviewRounds.evaluatedBy', 'firstName lastName');
 
@@ -1340,9 +1404,28 @@ const bulkScheduleInterview = async (req, res) => {
             return res.status(400).json({ message: 'At least one interview round with a valid name is required' });
         }
 
+        const sharedHiringRequests = await HiringRequest.find({
+            sharedTenants: {
+                $elemMatch: {
+                    companyId: req.companyId,
+                    status: { $nin: ['Pending', 'Rejected'] }
+                }
+            }
+        }).select('_id sharedTenants').lean();
+
+        const accessibleSharedReqIds = sharedHiringRequests
+            .filter((hr) => {
+                const entry = (hr.sharedTenants || []).find((st) => String(st.companyId) === String(req.companyId));
+                return entry && entry.accessLevel !== 'view_only';
+            })
+            .map((hr) => hr._id);
+
         const candidates = await Candidate.find({
             _id: { $in: validCandidateIds },
-            companyId: req.companyId
+            $or: [
+                { companyId: req.companyId },
+                ...(accessibleSharedReqIds.length > 0 ? [{ hiringRequestId: { $in: accessibleSharedReqIds } }] : [])
+            ]
         }).populate('hiringRequestId', 'requestId roleDetails');
 
         if (candidates.length === 0) {
@@ -1409,7 +1492,7 @@ const bulkScheduleInterview = async (req, res) => {
                     candidate.interviewRounds.push(newRound);
                     await candidate.save();
 
-                    const updatedCandidate = await Candidate.findOne({ _id: candidate._id, companyId: req.companyId })
+                    const updatedCandidate = await Candidate.findById(candidate._id)
                         .populate('hiringRequestId', 'requestId client roleDetails')
                         .populate('interviewRounds.assignedTo', 'firstName lastName email')
                         .populate('interviewRounds.assignedClientUsers', 'firstName lastName email');
