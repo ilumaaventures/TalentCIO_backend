@@ -165,6 +165,7 @@ const runMonthlyAutoPayroll = async (targetMonth, targetYear) => {
             specialAllowance: snapshot.specialAllowance || 0,
             conveyance: snapshot.conveyance || 0,
             medicalAllowance: snapshot.medicalAllowance || 0,
+            otherEarnings: snapshot.customAllowances || [],
             totalEarnings: snapshot.totalEarnings || 0
           },
           employerContributions: {
