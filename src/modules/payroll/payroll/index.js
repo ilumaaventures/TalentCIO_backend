@@ -766,7 +766,19 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
   const proratedConveyance = roundAmount(master.conveyance * prorationRatio);
   const proratedMedical = roundAmount(master.medicalAllowance * prorationRatio);
 
-  const customAllowances = employee.salaryStructure?.customAllowances || employee.customAllowances || [];
+  const shouldIncludeCustomAllowanceInMonth = (item, monthNum) => {
+    if (!item) return false;
+    const freq = String(item.frequency || 'monthly').toLowerCase();
+    if (!freq || freq === 'monthly') return true;
+    const payoutMonths = Array.isArray(item.payoutMonths)
+      ? item.payoutMonths.map(Number).filter(m => m >= 1 && m <= 12)
+      : (item.payoutMonth ? [Number(item.payoutMonth)] : []);
+    if (payoutMonths.length === 0) return false;
+    return payoutMonths.includes(Number(monthNum));
+  };
+
+  const customAllowancesRaw = employee.salaryStructure?.customAllowances || employee.customAllowances || employee.salaryStructure?.otherAllowances || employee.otherAllowances || [];
+  const customAllowances = customAllowancesRaw.filter(a => shouldIncludeCustomAllowanceInMonth(a, month));
   const proratedCustomAllowances = customAllowances.map(a => ({
     name: a.name,
     amount: roundAmount((Number(a.amount) || 0) * prorationRatio)
