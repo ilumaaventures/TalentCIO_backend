@@ -59,7 +59,10 @@ const populateFullHiringRequestDoc = (query) => {
         .populate('previousRequestId', 'requestId roleDetails status isPublic isJobVisible isResourceGatewayPublic wasEverPublished createdAt closedAt updatedAt')
         .populate('reopenedToId', 'requestId roleDetails status isPublic isJobVisible isResourceGatewayPublic wasEverPublished createdAt closedAt updatedAt')
         .populate('sharedTenants.companyId', 'name subdomain email settings.logo')
-        .populate('sharedTenants.sharedBy', 'firstName lastName email');
+        .populate('sharedTenants.sharedBy', 'firstName lastName email')
+        .populate('sharedTenants.assignedUsers', 'firstName lastName email employeeCode profilePicture')
+        .populate('sharedTenants.analyticsViewers', 'firstName lastName email employeeCode profilePicture')
+        .populate('sharedTenants.interviewPanel', 'firstName lastName email employeeCode profilePicture');
 };
 
 exports.createHiringRequest = async (req, res) => {
@@ -546,6 +549,12 @@ exports.getHiringRequests = async (req, res) => {
                         r.client = shareEntry.assignedClient;
                     }
                     r.assignedClient = shareEntry?.assignedClient || '';
+                    r.assignedUsers = Array.isArray(shareEntry?.assignedUsers) ? shareEntry.assignedUsers : [];
+                    r.analyticsViewers = Array.isArray(shareEntry?.analyticsViewers) ? shareEntry.analyticsViewers : [];
+                    r.ownership = {
+                        ...(r.ownership || {}),
+                        interviewPanel: Array.isArray(shareEntry?.interviewPanel) ? shareEntry.interviewPanel : []
+                    };
                     r.sharedAt = shareEntry?.sharedAt || r.updatedAt || r.createdAt;
                     r.originCompanyName = r.companyId?.name || '';
                     r.originCompanySubdomain = r.companyId?.subdomain || '';
@@ -585,14 +594,29 @@ exports.getHiringRequestPhases = async (req, res) => {
     try {
         const hiringRequest = await HiringRequest.findOne({
             _id: req.params.id,
-            companyId: req.companyId
-        }).select('recruitmentPhases');
+            $or: [
+                { companyId: req.companyId },
+                {
+                    sharedTenants: {
+                        $elemMatch: {
+                            companyId: req.companyId,
+                            status: { $nin: ['Pending', 'Rejected'] }
+                        }
+                    }
+                }
+            ]
+        }).select('companyId sharedTenants phases recruitmentPhases useDynamicPhases ownership assignedUsers analyticsViewers client');
 
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found' });
         }
 
-        res.json(hiringRequest.recruitmentPhases || []);
+        const hasAccess = await canAccessHiringRequest(hiringRequest, req.companyId, req.user, { action: 'view' });
+        if (!hasAccess) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to view this hiring request' });
+        }
+
+        res.json(hiringRequest.recruitmentPhases || hiringRequest.phases || []);
     } catch (error) {
         console.error('Error fetching hiring request phases:', error);
         res.status(500).json({ message: 'Failed to fetch hiring request phases', error: error.message });
@@ -645,6 +669,12 @@ exports.getHiringRequestById = async (req, res) => {
                 hrObj.client = shareEntry.assignedClient;
             }
             hrObj.assignedClient = shareEntry?.assignedClient || '';
+            hrObj.assignedUsers = Array.isArray(shareEntry?.assignedUsers) ? shareEntry.assignedUsers : [];
+            hrObj.analyticsViewers = Array.isArray(shareEntry?.analyticsViewers) ? shareEntry.analyticsViewers : [];
+            hrObj.ownership = {
+                ...(hrObj.ownership || {}),
+                interviewPanel: Array.isArray(shareEntry?.interviewPanel) ? shareEntry.interviewPanel : []
+            };
             hrObj.sharedAt = shareEntry?.sharedAt || hrObj.updatedAt || hrObj.createdAt;
             hrObj.originCompanyName = hrObj.companyId?.name || '';
             hrObj.originCompanySubdomain = hrObj.companyId?.subdomain || '';
@@ -1903,6 +1933,7 @@ exports.respondToSharedRequest = async (req, res) => {
             shareItem.status = 'Accepted';
             shareItem.assignedClient = resolvedClientName;
             shareItem.assignedClientId = resolvedClientId;
+            shareItem.assignedUsers = await getClientAssignedUserIds(req.companyId, resolvedClientName);
             shareItem.respondedBy = req.user._id;
             shareItem.respondedAt = new Date();
 

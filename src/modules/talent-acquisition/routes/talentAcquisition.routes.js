@@ -170,8 +170,18 @@ const requireTAAnalyticsAccess = async (req, res, next) => {
         }
 
         const hasAssignedAnalyticsAccess = await HiringRequestModel.exists({
-            companyId: req.companyId,
-            analyticsViewers: req.user._id
+            $or: [
+                { companyId: req.companyId, analyticsViewers: req.user._id },
+                {
+                    sharedTenants: {
+                        $elemMatch: {
+                            companyId: req.companyId,
+                            status: { $nin: ['Pending', 'Rejected'] },
+                            analyticsViewers: req.user._id
+                        }
+                    }
+                }
+            ]
         });
 
         if (hasAssignedAnalyticsAccess) {

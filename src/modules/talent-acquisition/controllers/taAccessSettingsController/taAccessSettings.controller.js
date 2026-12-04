@@ -93,6 +93,9 @@ const buildRequestResponse = (request, candidateSummary = {}, roundAssigneeIds =
     title: request.roleDetails?.title || 'Untitled Role',
     client: request.client || '',
     status: request.status || '',
+    isShared: Boolean(request.isShared),
+    accessLevel: request.accessLevel || 'full_access',
+    shareType: request.shareType || 'all',
     ownership: {
         hiringManager: request.ownership?.hiringManager || null,
         interviewPanel: Array.isArray(request.ownership?.interviewPanel) ? request.ownership.interviewPanel : []
@@ -104,13 +107,42 @@ const buildRequestResponse = (request, candidateSummary = {}, roundAssigneeIds =
     interviewerIds: roundAssigneeIds
 });
 
+const projectRequestForTenant = (request, companyId) => {
+    const ownerCompanyId = String(request?.companyId?._id || request?.companyId || '');
+    const isOwner = ownerCompanyId === String(companyId);
+    if (isOwner) {
+        return {
+            ...request,
+            isShared: false
+        };
+    }
+
+    const shareEntry = (request?.sharedTenants || []).find(
+        (st) => String(st?.companyId?._id || st?.companyId) === String(companyId)
+    );
+
+    return {
+        ...request,
+        client: shareEntry?.assignedClient || request.client || '',
+        isShared: true,
+        accessLevel: shareEntry?.accessLevel || 'full_access',
+        shareType: shareEntry?.shareType || 'all',
+        ownership: {
+            hiringManager: null,
+            interviewPanel: Array.isArray(shareEntry?.interviewPanel) ? shareEntry.interviewPanel : []
+        },
+        assignedUsers: Array.isArray(shareEntry?.assignedUsers) ? shareEntry.assignedUsers : [],
+        analyticsViewers: Array.isArray(shareEntry?.analyticsViewers) ? shareEntry.analyticsViewers : []
+    };
+};
+
 exports.getOverview = async (req, res) => {
     try {
         if (!canViewTAAccess(req.user)) {
             return res.status(403).json({ message: 'Forbidden: You do not have permission to view TA access settings' });
         }
 
-        const [taPermissions, roles, users, requests, candidates] = await Promise.all([
+        const [taPermissions, roles, users, rawRequests] = await Promise.all([
             getTAAccessPermissions(),
             Role.find({ companyId: req.companyId, isActive: true })
                 .populate('permissions', 'key description isDeprecated')
@@ -121,18 +153,44 @@ exports.getOverview = async (req, res) => {
                 .populate('roles', 'name')
                 .sort({ firstName: 1, lastName: 1, email: 1 })
                 .lean(),
-            HiringRequest.find({ companyId: req.companyId })
-                .select('requestId client status roleDetails.title ownership assignedUsers analyticsViewers')
+            HiringRequest.find({
+                isDeleted: { $ne: true },
+                $or: [
+                    { companyId: req.companyId },
+                    {
+                        sharedTenants: {
+                            $elemMatch: {
+                                companyId: req.companyId,
+                                status: { $nin: ['Pending', 'Rejected'] }
+                            }
+                        }
+                    }
+                ]
+            })
+                .select('companyId requestId client status roleDetails.title ownership assignedUsers analyticsViewers sharedTenants')
                 .populate('ownership.hiringManager', 'firstName lastName email employeeCode')
                 .populate('ownership.interviewPanel', 'firstName lastName email employeeCode')
                 .populate('assignedUsers', 'firstName lastName email employeeCode')
                 .populate('analyticsViewers', 'firstName lastName email employeeCode')
+                .populate('sharedTenants.assignedUsers', 'firstName lastName email employeeCode')
+                .populate('sharedTenants.analyticsViewers', 'firstName lastName email employeeCode')
+                .populate('sharedTenants.interviewPanel', 'firstName lastName email employeeCode')
                 .sort({ updatedAt: -1, createdAt: -1 })
-                .lean(),
-            Candidate.find({ companyId: req.companyId })
-                .select('hiringRequestId interviewRounds')
                 .lean()
         ]);
+
+        const requests = rawRequests.map((request) => projectRequestForTenant(request, req.companyId));
+        const requestIds = requests.map((request) => request._id);
+        const companyUserIdSet = new Set(users.map((user) => String(user._id)));
+
+        const candidates = requestIds.length > 0
+            ? await Candidate.find({
+                hiringRequestId: { $in: requestIds },
+                isDeleted: { $ne: true }
+            })
+                .select('hiringRequestId interviewRounds')
+                .lean()
+            : [];
 
         const taPermissionIds = new Set(taPermissions.map((permission) => String(permission._id)));
         const candidateSummaryByRequest = new Map();
@@ -157,7 +215,7 @@ exports.getOverview = async (req, res) => {
                 const assignedTo = Array.isArray(round.assignedTo) ? round.assignedTo : [];
                 assignedTo.forEach((userId) => {
                     const normalizedUserId = String(userId || '');
-                    if (!normalizedUserId) return;
+                    if (!normalizedUserId || !companyUserIdSet.has(normalizedUserId)) return;
 
                     roundAssigneeSet.add(normalizedUserId);
                     const userSummary = interviewerSummaryByUser.get(normalizedUserId) || { interviewRoundsAssigned: 0 };
@@ -358,10 +416,36 @@ exports.updateRequisitionAccess = async (req, res) => {
             return res.status(403).json({ message: 'Forbidden: You do not have permission to update requisition access' });
         }
 
-        const request = await HiringRequest.findOne({ _id: req.params.id, companyId: req.companyId });
+        const request = await HiringRequest.findOne({
+            _id: req.params.id,
+            isDeleted: { $ne: true },
+            $or: [
+                { companyId: req.companyId },
+                {
+                    sharedTenants: {
+                        $elemMatch: {
+                            companyId: req.companyId,
+                            status: { $nin: ['Pending', 'Rejected'] }
+                        }
+                    }
+                }
+            ]
+        });
         if (!request) {
             return res.status(404).json({ message: 'Hiring request not found' });
         }
+
+        const isOwner = String(request.companyId) === String(req.companyId);
+        const shareEntry = !isOwner
+            ? (request.sharedTenants || []).find(
+                (st) => String(st.companyId) === String(req.companyId) && !['Pending', 'Rejected'].includes(st.status)
+            )
+            : null;
+        if (!isOwner && !shareEntry) {
+            return res.status(404).json({ message: 'Hiring request not found' });
+        }
+
+        const effectiveClient = isOwner ? request.client : (shareEntry.assignedClient || request.client);
 
         const assignedUsers = Array.isArray(req.body?.assignedUsers)
             ? [...new Set(req.body.assignedUsers.map((userId) => String(userId)).filter(Boolean))]
@@ -377,57 +461,101 @@ exports.updateRequisitionAccess = async (req, res) => {
             ? [...new Set(req.body.unassignClientUsers.map((userId) => String(userId)).filter(Boolean))]
             : [];
 
-        if (unassignClientUsers.length > 0) {
+        if (unassignClientUsers.length > 0 && effectiveClient) {
             await User.updateMany(
                 {
                     companyId: req.companyId,
                     _id: { $in: unassignClientUsers }
                 },
                 {
-                    $pull: { taAssignedClients: request.client },
+                    $pull: { taAssignedClients: effectiveClient },
                     $inc: { tokenVersion: 1 }
                 }
             );
 
-            await HiringRequest.updateMany(
-                {
-                    companyId: req.companyId,
-                    client: request.client,
-                    _id: { $ne: request._id }
-                },
-                {
-                    $addToSet: { assignedUsers: { $each: unassignClientUsers } }
-                }
-            );
+            await Promise.all([
+                HiringRequest.updateMany(
+                    {
+                        companyId: req.companyId,
+                        client: effectiveClient,
+                        _id: { $ne: request._id }
+                    },
+                    {
+                        $addToSet: { assignedUsers: { $each: unassignClientUsers } }
+                    }
+                ),
+                HiringRequest.updateMany(
+                    {
+                        _id: { $ne: request._id },
+                        sharedTenants: {
+                            $elemMatch: {
+                                companyId: req.companyId,
+                                assignedClient: effectiveClient,
+                                status: { $nin: ['Pending', 'Rejected'] }
+                            }
+                        }
+                    },
+                    {
+                        $addToSet: { 'sharedTenants.$[st].assignedUsers': { $each: unassignClientUsers } }
+                    },
+                    {
+                        arrayFilters: [
+                            {
+                                'st.companyId': req.companyId,
+                                'st.assignedClient': effectiveClient,
+                                'st.status': { $nin: ['Pending', 'Rejected'] }
+                            }
+                        ]
+                    }
+                )
+            ]);
         }
 
-        request.assignedUsers = await mergeAssignedUsersWithClientAssignments({
+        const mergedAssignedUsers = await mergeAssignedUsersWithClientAssignments({
             companyId: req.companyId,
-            clientName: request.client,
+            clientName: effectiveClient,
             assignedUsers
         });
-        request.analyticsViewers = analyticsViewers;
-        request.ownership = {
-            ...(request.ownership?.toObject ? request.ownership.toObject() : request.ownership),
-            interviewPanel
-        };
+
+        if (isOwner) {
+            request.assignedUsers = mergedAssignedUsers;
+            request.analyticsViewers = analyticsViewers;
+            request.ownership = {
+                ...(request.ownership?.toObject ? request.ownership.toObject() : request.ownership),
+                interviewPanel
+            };
+        } else {
+            shareEntry.assignedUsers = mergedAssignedUsers;
+            shareEntry.analyticsViewers = analyticsViewers;
+            shareEntry.interviewPanel = interviewPanel;
+            request.markModified('sharedTenants');
+        }
 
         await request.save();
 
-        const updatedRequest = await HiringRequest.findById(request._id)
-            .select('requestId client status roleDetails.title ownership assignedUsers analyticsViewers')
+        const updatedRequestDoc = await HiringRequest.findById(request._id)
+            .select('companyId requestId client status roleDetails.title ownership assignedUsers analyticsViewers sharedTenants')
             .populate('ownership.hiringManager', 'firstName lastName email employeeCode')
             .populate('ownership.interviewPanel', 'firstName lastName email employeeCode')
             .populate('assignedUsers', 'firstName lastName email employeeCode')
             .populate('analyticsViewers', 'firstName lastName email employeeCode')
+            .populate('sharedTenants.assignedUsers', 'firstName lastName email employeeCode')
+            .populate('sharedTenants.analyticsViewers', 'firstName lastName email employeeCode')
+            .populate('sharedTenants.interviewPanel', 'firstName lastName email employeeCode')
             .lean();
 
-        const requestCandidates = await Candidate.find({
-            companyId: req.companyId,
-            hiringRequestId: request._id
-        })
-            .select('interviewRounds')
-            .lean();
+        const updatedRequest = projectRequestForTenant(updatedRequestDoc, req.companyId);
+
+        const [companyUsers, requestCandidates] = await Promise.all([
+            User.find({ companyId: req.companyId }).select('_id').lean(),
+            Candidate.find({
+                hiringRequestId: request._id,
+                isDeleted: { $ne: true }
+            })
+                .select('interviewRounds')
+                .lean()
+        ]);
+        const companyUserIdSet = new Set(companyUsers.map((u) => String(u._id)));
 
         const candidateSummary = {
             candidateCount: requestCandidates.length,
@@ -438,7 +566,9 @@ exports.updateRequisitionAccess = async (req, res) => {
         const interviewerIds = [...new Set(
             requestCandidates.flatMap((candidate) => (
                 (candidate.interviewRounds || []).flatMap((round) => (
-                    Array.isArray(round.assignedTo) ? round.assignedTo.map((userId) => String(userId)) : []
+                    Array.isArray(round.assignedTo)
+                        ? round.assignedTo.map((userId) => String(userId)).filter((uid) => companyUserIdSet.has(uid))
+                        : []
                 ))
             ))
         )];

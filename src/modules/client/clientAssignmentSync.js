@@ -43,19 +43,48 @@ const addUsersToClientRequisitions = async ({ companyId, clientName, userIds = [
         return;
     }
 
-    await HiringRequest.updateMany(
-        {
-            companyId,
-            client: normalizedClientName
-        },
-        {
-            $addToSet: {
-                assignedUsers: {
-                    $each: normalizedUserIds
+    await Promise.all([
+        HiringRequest.updateMany(
+            {
+                companyId,
+                client: normalizedClientName
+            },
+            {
+                $addToSet: {
+                    assignedUsers: {
+                        $each: normalizedUserIds
+                    }
                 }
             }
-        }
-    );
+        ),
+        HiringRequest.updateMany(
+            {
+                sharedTenants: {
+                    $elemMatch: {
+                        companyId,
+                        assignedClient: normalizedClientName,
+                        status: { $nin: ['Pending', 'Rejected'] }
+                    }
+                }
+            },
+            {
+                $addToSet: {
+                    'sharedTenants.$[st].assignedUsers': {
+                        $each: normalizedUserIds
+                    }
+                }
+            },
+            {
+                arrayFilters: [
+                    {
+                        'st.companyId': companyId,
+                        'st.assignedClient': normalizedClientName,
+                        'st.status': { $nin: ['Pending', 'Rejected'] }
+                    }
+                ]
+            }
+        )
+    ]);
 };
 
 const removeUsersFromClientRequisitions = async ({ companyId, clientName, userIds = [] }) => {
@@ -66,19 +95,48 @@ const removeUsersFromClientRequisitions = async ({ companyId, clientName, userId
         return;
     }
 
-    await HiringRequest.updateMany(
-        {
-            companyId,
-            client: normalizedClientName
-        },
-        {
-            $pull: {
-                assignedUsers: {
-                    $in: normalizedUserIds
+    await Promise.all([
+        HiringRequest.updateMany(
+            {
+                companyId,
+                client: normalizedClientName
+            },
+            {
+                $pull: {
+                    assignedUsers: {
+                        $in: normalizedUserIds
+                    }
                 }
             }
-        }
-    );
+        ),
+        HiringRequest.updateMany(
+            {
+                sharedTenants: {
+                    $elemMatch: {
+                        companyId,
+                        assignedClient: normalizedClientName,
+                        status: { $nin: ['Pending', 'Rejected'] }
+                    }
+                }
+            },
+            {
+                $pull: {
+                    'sharedTenants.$[st].assignedUsers': {
+                        $in: normalizedUserIds
+                    }
+                }
+            },
+            {
+                arrayFilters: [
+                    {
+                        'st.companyId': companyId,
+                        'st.assignedClient': normalizedClientName,
+                        'st.status': { $nin: ['Pending', 'Rejected'] }
+                    }
+                ]
+            }
+        )
+    ]);
 };
 
 module.exports = {

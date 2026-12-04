@@ -20,7 +20,39 @@ const {
     validateTemplateSyntax
 } = require('../../../email/templateResolver');
 const { canAccessHiringRequest } = require('../../utils/hiringRequestAccess');
+const {
+    TA_CAPABILITIES,
+    canAccessHiringRequestForCapability,
+    isProfileSharedCandidate
+} = require('../../utils/candidateAccess');
 const { extractPublicIdFromUrl } = require('../../../../utils/cloudinaryHelper');
+
+const getAcceptedShareEntryForTenant = (hiringRequest, companyId) => {
+    if (!hiringRequest || !companyId) return null;
+    if (String(hiringRequest.companyId?._id || hiringRequest.companyId) === String(companyId)) {
+        return null;
+    }
+    const entry = (hiringRequest.sharedTenants || []).find(
+        (st) => String(st.companyId?._id || st.companyId) === String(companyId)
+    );
+    if (!entry || ['Pending', 'Rejected'].includes(entry.status)) {
+        return null;
+    }
+    return entry;
+};
+
+const matchesSharedCandidateScope = (candidate, shareType = 'all') => {
+    if (shareType === 'phase1') {
+        return !isProfileSharedCandidate(candidate);
+    }
+    if (shareType === 'phase2') {
+        return isProfileSharedCandidate(candidate);
+    }
+    if (shareType === 'public_applications') {
+        return Boolean(candidate.publicApplicationId || candidate.isPublicApplication || candidate.source === 'Public Application');
+    }
+    return true;
+};
 
 const DEFAULT_MASS_MAIL_SUBJECT = 'Opportunity Update: {{jobTitle}}';
 const DEFAULT_MASS_MAIL_BODY = `
@@ -203,21 +235,42 @@ exports.sendMassMail = async (req, res) => {
 
         const hiringRequest = await HiringRequest.findOne({
             _id: id,
-            companyId: req.companyId
+            isDeleted: { $ne: true },
+            $or: [
+                { companyId: req.companyId },
+                {
+                    sharedTenants: {
+                        $elemMatch: {
+                            companyId: req.companyId,
+                            status: { $nin: ['Pending', 'Rejected'] }
+                        }
+                    }
+                }
+            ]
         });
 
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found.' });
         }
 
-        const hasAccess = await canAccessHiringRequest(hiringRequest, req.companyId, req.user);
+        const isOwner = String(hiringRequest.companyId) === String(req.companyId);
+        const shareEntry = !isOwner ? getAcceptedShareEntryForTenant(hiringRequest, req.companyId) : null;
+        if (!isOwner && !shareEntry) {
+            return res.status(403).json({ message: 'Forbidden: Shared requisition access is not active.' });
+        }
+        if (shareEntry?.accessLevel === 'view_only') {
+            return res.status(403).json({ message: 'This shared requisition is configured as View Only. Sending mass mail is disabled.' });
+        }
+
+        const hasAccess = await canAccessHiringRequestForCapability(hiringRequest, req.user, TA_CAPABILITIES.EDIT, req.companyId);
         if (!hasAccess) {
             return res.status(403).json({ message: 'Forbidden: You do not have permission to email candidates for this request.' });
         }
 
         let query = {
             hiringRequestId: id,
-            companyId: req.companyId
+            companyId: hiringRequest.companyId,
+            isDeleted: { $ne: true }
         };
 
         if (Array.isArray(candidateIds) && candidateIds.length > 0) {
@@ -231,7 +284,10 @@ exports.sendMassMail = async (req, res) => {
             return res.status(400).json({ message: 'At least one candidate must be selected.' });
         }
 
-        const candidates = await Candidate.find(query);
+        let candidates = await Candidate.find(query);
+        if (shareEntry && shareEntry.shareType && shareEntry.shareType !== 'all') {
+            candidates = candidates.filter((candidate) => matchesSharedCandidateScope(candidate, shareEntry.shareType));
+        }
 
         if (candidates.length === 0) {
             return res.status(404).json({ message: 'No valid candidates found for this hiring request.' });
@@ -335,9 +391,12 @@ exports.sendMassMail = async (req, res) => {
             }
 
             try {
+                const effectiveRequest = shareEntry?.assignedClient
+                    ? { ...(hiringRequest?.toObject ? hiringRequest.toObject() : hiringRequest), client: shareEntry.assignedClient }
+                    : hiringRequest;
                 const templateData = buildTATemplateData({
                     candidate,
-                    hiringRequest,
+                    hiringRequest: effectiveRequest,
                     companyName,
                     recruiterName,
                     customData: { customNote: customNote || '' }
@@ -520,24 +579,69 @@ exports.sendMassMailBulk = async (req, res) => {
             return res.status(400).json({ message: 'At least one candidate must be selected.' });
         }
 
-        const candidates = await Candidate.find({
+        const allSelectedCandidates = await Candidate.find({
             _id: { $in: candidateIds },
-            companyId: req.companyId
+            isDeleted: { $ne: true }
         }).populate('hiringRequestId');
 
-        if (candidates.length === 0) {
-            return res.status(404).json({ message: 'No valid candidates found.' });
+        const reqMap = new Map();
+        const reqAccessCache = new Map();
+        const candidates = [];
+
+        for (const candidate of allSelectedCandidates) {
+            const reqId = candidate.hiringRequestId?._id?.toString() || candidate.hiringRequestId?.toString();
+            let hiringReq = null;
+            if (reqId) {
+                if (!reqMap.has(reqId)) {
+                    const loadedReq = candidate.hiringRequestId?._id
+                        ? candidate.hiringRequestId
+                        : await HiringRequest.findOne({
+                            _id: reqId,
+                            isDeleted: { $ne: true },
+                            $or: [
+                                { companyId: req.companyId },
+                                {
+                                    sharedTenants: {
+                                        $elemMatch: {
+                                            companyId: req.companyId,
+                                            status: { $nin: ['Pending', 'Rejected'] }
+                                        }
+                                    }
+                                }
+                            ]
+                        });
+                    reqMap.set(reqId, loadedReq || null);
+                }
+                hiringReq = reqMap.get(reqId);
+            }
+
+            if (!hiringReq) {
+                continue;
+            }
+
+            const isOwner = String(hiringReq.companyId) === String(req.companyId);
+            const shareEntry = !isOwner ? getAcceptedShareEntryForTenant(hiringReq, req.companyId) : null;
+            if (!isOwner && (!shareEntry || shareEntry.accessLevel === 'view_only')) {
+                continue;
+            }
+            if (shareEntry && shareEntry.shareType && shareEntry.shareType !== 'all' && !matchesSharedCandidateScope(candidate, shareEntry.shareType)) {
+                continue;
+            }
+
+            const reqKey = String(hiringReq._id);
+            if (!reqAccessCache.has(reqKey)) {
+                const allowed = await canAccessHiringRequestForCapability(hiringReq, req.user, TA_CAPABILITIES.EDIT, req.companyId);
+                reqAccessCache.set(reqKey, allowed);
+            }
+            if (!reqAccessCache.get(reqKey)) {
+                continue;
+            }
+
+            candidates.push(candidate);
         }
 
-        const reqMap = new Map();
-        for (const candidate of candidates) {
-            const reqId = candidate.hiringRequestId?._id?.toString() || candidate.hiringRequestId?.toString();
-            if (reqId && !reqMap.has(reqId)) {
-                const hiringReq = candidate.hiringRequestId?._id
-                    ? candidate.hiringRequestId
-                    : await HiringRequest.findOne({ _id: reqId, companyId: req.companyId });
-                reqMap.set(reqId, hiringReq);
-            }
+        if (candidates.length === 0) {
+            return res.status(404).json({ message: 'No valid accessible candidates found.' });
         }
 
         let selectedTemplate = null;
@@ -640,10 +744,14 @@ exports.sendMassMailBulk = async (req, res) => {
                 const reqId = candidate.hiringRequestId?._id?.toString() || candidate.hiringRequestId?.toString();
                 const hiringRequest = reqMap.get(reqId) || null;
                 const hiringRequestTitle = hiringRequest?.roleDetails?.title || hiringRequest?.roleDetails?.jobTitle || hiringRequest?.positionName || '';
+                const shareEntry = hiringRequest ? getAcceptedShareEntryForTenant(hiringRequest, req.companyId) : null;
+                const effectiveRequest = shareEntry?.assignedClient
+                    ? { ...(hiringRequest?.toObject ? hiringRequest.toObject() : hiringRequest), client: shareEntry.assignedClient }
+                    : hiringRequest;
 
                 const templateData = buildTATemplateData({
                     candidate,
-                    hiringRequest,
+                    hiringRequest: effectiveRequest,
                     companyName,
                     recruiterName,
                     customData: { customNote: customNote || '' }
