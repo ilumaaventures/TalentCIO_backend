@@ -621,6 +621,17 @@ const updateCompany = async (req, res) => {
 
         await company.save();
         invalidateTenantCache(company.subdomain);
+        if (req.body.enabledModules !== undefined) {
+            const { clearAllAuthUserCache } = require('../../common/middleware/authMiddleware');
+            clearAllAuthUserCache();
+            const io = req.app?.get('io');
+            if (io) {
+                io.emit('company:modules_updated', {
+                    companyId: String(company._id),
+                    enabledModules: company.enabledModules || []
+                });
+            }
+        }
         console.log('[updateCompany] Save completed', {
             companyId: company._id.toString(),
             requireAttachmentAfterSave: company.settings?.timesheet?.requireAttachment
