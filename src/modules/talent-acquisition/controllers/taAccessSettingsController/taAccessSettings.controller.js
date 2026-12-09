@@ -93,6 +93,7 @@ const buildRequestResponse = (request, candidateSummary = {}, roundAssigneeIds =
     title: request.roleDetails?.title || 'Untitled Role',
     client: request.client || '',
     status: request.status || '',
+    createdAt: request.createdAt || null,
     isShared: Boolean(request.isShared),
     accessLevel: request.accessLevel || 'full_access',
     shareType: request.shareType || 'all',
@@ -167,7 +168,7 @@ exports.getOverview = async (req, res) => {
                     }
                 ]
             })
-                .select('companyId requestId client status roleDetails.title ownership assignedUsers analyticsViewers sharedTenants')
+                .select('companyId requestId client status createdAt roleDetails.title ownership assignedUsers analyticsViewers sharedTenants')
                 .populate('ownership.hiringManager', 'firstName lastName email employeeCode')
                 .populate('ownership.interviewPanel', 'firstName lastName email employeeCode')
                 .populate('assignedUsers', 'firstName lastName email employeeCode')
@@ -534,7 +535,7 @@ exports.updateRequisitionAccess = async (req, res) => {
         await request.save();
 
         const updatedRequestDoc = await HiringRequest.findById(request._id)
-            .select('companyId requestId client status roleDetails.title ownership assignedUsers analyticsViewers sharedTenants')
+            .select('companyId requestId client status createdAt roleDetails.title ownership assignedUsers analyticsViewers sharedTenants')
             .populate('ownership.hiringManager', 'firstName lastName email employeeCode')
             .populate('ownership.interviewPanel', 'firstName lastName email employeeCode')
             .populate('assignedUsers', 'firstName lastName email employeeCode')
