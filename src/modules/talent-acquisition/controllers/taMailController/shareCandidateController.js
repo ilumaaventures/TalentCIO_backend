@@ -124,30 +124,43 @@ const formatCandidateFieldValue = (candidate, fieldKey) => {
     }
 };
 
+const escapeHtml = (value) => String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 /**
  * Format Excel-style grid HTML table of candidates for email clients (Gmail, Outlook compatible)
  * Columns = selected candidate fields
  * Rows = each selected candidate
  */
-const generateCandidatesExcelHtmlTable = (candidates, selectedColumns) => {
+const generateCandidatesExcelHtmlTable = (candidates, selectedColumns, cellOverrides = {}) => {
     if (!Array.isArray(candidates) || candidates.length === 0 || !Array.isArray(selectedColumns) || selectedColumns.length === 0) {
         return '';
     }
 
     const headerThs = selectedColumns.map(col => `
         <th style="padding: 10px 14px; text-align: left; font-size: 13px; font-weight: 700; color: #1e293b; background-color: #f1f5f9; border: 1px solid #cbd5e1; white-space: nowrap;">
-            ${col.label || col.key}
+            ${escapeHtml(col.label || col.key)}
         </th>
     `).join('');
 
     const rowsHtml = candidates.map((cand, idx) => {
         const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+        const candOverrides = cellOverrides && typeof cellOverrides === 'object'
+            ? (cellOverrides[String(cand._id)] || {})
+            : {};
         const tds = selectedColumns.map(col => {
-            const val = formatCandidateFieldValue(cand, col.key);
+            const hasOverride = Object.prototype.hasOwnProperty.call(candOverrides, col.key);
+            const val = hasOverride
+                ? (String(candOverrides[col.key] ?? '').trim() || '—')
+                : formatCandidateFieldValue(cand, col.key);
             const isName = col.key === 'candidateName';
             return `
                 <td style="padding: 10px 14px; font-size: 13px; color: ${isName ? '#0f172a' : '#334155'}; font-weight: ${isName ? '600' : '400'}; border: 1px solid #cbd5e1; vertical-align: middle;">
-                    ${String(val).replace(/\n/g, '<br/>')}
+                    ${escapeHtml(val).replace(/\n/g, '<br/>')}
                 </td>
             `;
         }).join('');
@@ -234,7 +247,7 @@ const parseEmailList = (input) => {
 };
 
 /**
- * Share Candidate Details with Client via Email (Phase 2 Only)
+ * Share Candidate Details with Client via Email (Phase 1 & Phase 2)
  * Supports single candidate or multiple candidates formatted as an Excel-type table
  */
 const shareCandidateWithClient = async (req, res) => {
@@ -248,6 +261,7 @@ const shareCandidateWithClient = async (req, res) => {
             emailBodyOutro,
             customHtmlBody,
             selectedFields: rawSelectedFields,
+            cellOverrides: rawCellOverrides,
             emailAccountId,
             candidateIds: rawCandidateIds
         } = req.body;
@@ -273,7 +287,7 @@ const shareCandidateWithClient = async (req, res) => {
 
         const effectiveCompanyId = req.companyId || req.user?.companyId;
 
-        const candidates = await Candidate.find({ _id: { $in: targetCandidateIds } })
+        const candidates = await Candidate.find({ _id: { $in: targetCandidateIds }, isDeleted: { $ne: true } })
             .populate('hiringRequestId')
             .populate('uploadedBy', 'firstName lastName email');
 
@@ -281,15 +295,7 @@ const shareCandidateWithClient = async (req, res) => {
             return res.status(404).json({ message: 'No candidates found for the specified IDs.' });
         }
 
-        // 1. Strict Phase 2 Access Guard for all selected candidates
-        const phase2Candidates = candidates.filter(isCandidateInPhase2);
-        if (phase2Candidates.length === 0) {
-            return res.status(400).json({
-                message: 'None of the selected candidates are in Phase 2. Sharing details with client is only permitted for candidates in Phase 2.'
-            });
-        }
-
-        const firstCandidate = phase2Candidates[0];
+        const firstCandidate = candidates[0];
         const candidateCompanyId = firstCandidate.companyId || effectiveCompanyId;
 
         // 2. Validate Recipients
@@ -301,9 +307,9 @@ const shareCandidateWithClient = async (req, res) => {
         const ccEmails = parseEmailList(cc);
         const bccEmails = parseEmailList(bcc);
 
-        const defaultSubject = phase2Candidates.length === 1
+        const defaultSubject = candidates.length === 1
             ? `Candidate Profile – ${firstCandidate.candidateName}`
-            : `Candidate Profiles (${phase2Candidates.length}) – ${firstCandidate.hiringRequestId?.roleDetails?.title || 'Open Position'}`;
+            : `Candidate Profiles (${candidates.length}) – ${firstCandidate.hiringRequestId?.roleDetails?.title || 'Open Position'}`;
 
         const emailSubject = String(subject || defaultSubject).trim();
         if (!emailSubject) {
@@ -320,6 +326,20 @@ const shareCandidateWithClient = async (req, res) => {
 
         if (!Array.isArray(selectedFields) || selectedFields.length === 0) {
             return res.status(400).json({ message: 'Please select at least one candidate detail to share with the client.' });
+        }
+
+        let cellOverrides = {};
+        if (rawCellOverrides) {
+            try {
+                const parsedOverrides = typeof rawCellOverrides === 'string'
+                    ? JSON.parse(rawCellOverrides)
+                    : rawCellOverrides;
+                if (parsedOverrides && typeof parsedOverrides === 'object' && !Array.isArray(parsedOverrides)) {
+                    cellOverrides = parsedOverrides;
+                }
+            } catch {
+                cellOverrides = {};
+            }
         }
 
         // 3. Attachment validation
@@ -345,16 +365,16 @@ const shareCandidateWithClient = async (req, res) => {
         }
 
         // 4. Construct Email Body (Normal body format without logo banner)
-        const excelTableHtml = generateCandidatesExcelHtmlTable(phase2Candidates, selectedFields);
+        const excelTableHtml = generateCandidatesExcelHtmlTable(candidates, selectedFields, cellOverrides);
 
         const introHtml = emailBodyIntro ? `<p style="margin-bottom: 16px; white-space: pre-wrap;">${String(emailBodyIntro).replace(/\n/g, '<br/>')}</p>` : '';
         const outroHtml = emailBodyOutro ? `<p style="margin-top: 20px; white-space: pre-wrap;">${String(emailBodyOutro).replace(/\n/g, '<br/>')}</p>` : '';
 
         const fullHtml = `
             <div style="font-family: Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #1e293b; max-width: 900px; padding: 6px 0;">
-                ${introHtml || `<p style="margin-bottom: 16px;">Dear Client,<br/><br/>Please find the profile details of the shortlisted candidate${phase2Candidates.length > 1 ? 's' : ''} in the table below for your review:</p>`}
+                ${introHtml || `<p style="margin-bottom: 16px;">Dear Client,<br/><br/>Please find the profile details of the shortlisted candidate${candidates.length > 1 ? 's' : ''} in the table below for your review:</p>`}
                 ${excelTableHtml}
-                ${outroHtml || `<p style="margin-top: 20px;">Please review the profile${phase2Candidates.length > 1 ? 's' : ''} and let us know your feedback or preferred interview slots.<br/><br/>Best regards,<br/><strong>Talent Acquisition Team</strong></p>`}
+                ${outroHtml || `<p style="margin-top: 20px;">Please review the profile${candidates.length > 1 ? 's' : ''} and let us know your feedback or preferred interview slots.<br/><br/>Best regards,<br/><strong>Talent Acquisition Team</strong></p>`}
             </div>
         `;
 
@@ -392,8 +412,8 @@ const shareCandidateWithClient = async (req, res) => {
         }
 
         // 7. Update Candidate Records
-        const sharedCandidateIds = phase2Candidates.map(c => c._id);
-        const candidateEmailsStr = phase2Candidates.map(c => c.email).filter(Boolean).join(', ');
+        const sharedCandidateIds = candidates.map(c => c._id);
+        const candidateEmailsStr = candidates.map(c => c.email).filter(Boolean).join(', ');
 
         await Candidate.updateMany(
             { _id: { $in: sharedCandidateIds } },
@@ -432,7 +452,7 @@ const shareCandidateWithClient = async (req, res) => {
         // 9. Create TAEmailLog Entry
         const hiringRequest = firstCandidate.hiringRequestId;
         const hiringRequestTitle = hiringRequest?.roleDetails?.title || hiringRequest?.positionName || 'Requisition';
-        const candidateNames = phase2Candidates.map(c => c.candidateName).join(', ');
+        const candidateNames = candidates.map(c => c.candidateName).join(', ');
 
         const emailLog = new TAEmailLog({
             companyId: candidateCompanyId,
@@ -475,7 +495,7 @@ const shareCandidateWithClient = async (req, res) => {
                     cc: ccEmails,
                     bcc: bccEmails,
                     subject: emailSubject,
-                    candidateCount: phase2Candidates.length,
+                    candidateCount: candidates.length,
                     candidateNames,
                     fieldsShared: selectedFields.map(f => f.label || f.key),
                     attachmentsCount: files.length,
@@ -507,8 +527,8 @@ const shareCandidateWithClient = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            message: `Profile details for ${phase2Candidates.length} candidate${phase2Candidates.length > 1 ? 's' : ''} successfully shared with ${toEmails.join(', ')}`,
-            candidateCount: phase2Candidates.length,
+            message: `Profile details for ${candidates.length} candidate${candidates.length > 1 ? 's' : ''} successfully shared with ${toEmails.join(', ')}`,
+            candidateCount: candidates.length,
             emailLogId: emailLog._id
         });
 
