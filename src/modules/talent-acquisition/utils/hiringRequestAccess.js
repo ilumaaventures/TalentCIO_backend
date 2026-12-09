@@ -179,8 +179,31 @@ const buildAccessibleHiringRequestQuery = async (companyId, user, options = {}) 
     }
     const assignedClientNames = getAssignedClientNames(user);
     if (assignedClientNames.length > 0) {
-        userRoleOrs.push({ client: { $in: assignedClientNames } });
+        userRoleOrs.push({ companyId, client: { $in: assignedClientNames } });
     }
+
+    const sharedAccessOrs = [
+        { assignedUsers: user?._id }
+    ];
+    if (action === 'view') {
+        sharedAccessOrs.push(
+            { analyticsViewers: user?._id },
+            { interviewPanel: user?._id }
+        );
+    }
+    if (assignedClientNames.length > 0) {
+        sharedAccessOrs.push({ assignedClient: { $in: assignedClientNames } });
+    }
+
+    userRoleOrs.push({
+        sharedTenants: {
+            $elemMatch: {
+                companyId,
+                status: { $nin: ['Pending', 'Rejected'] },
+                $or: sharedAccessOrs
+            }
+        }
+    });
 
     const abacConstraint = await buildTABacHiringRequestConstraint({
         companyId,
@@ -215,13 +238,79 @@ const canAccessHiringRequest = async (hiringRequest, companyId, user, options = 
     const action = normalizeRequisitionAction(options.action || 'view');
 
     // Check if requisition is shared with this tenant (and accepted / legacy)
-    const isSharedWithTenant = Array.isArray(hiringRequest.sharedTenants) && hiringRequest.sharedTenants.some(
-        st => String(st.companyId?._id || st.companyId) === String(companyId) && !['Pending', 'Rejected'].includes(st.status)
-    );
+    const shareEntry = Array.isArray(hiringRequest.sharedTenants)
+        ? hiringRequest.sharedTenants.find(
+            st => String(st.companyId?._id || st.companyId) === String(companyId) && !['Pending', 'Rejected'].includes(st.status)
+        )
+        : null;
+    const isSharedWithTenant = Boolean(shareEntry);
 
-    // If viewing and shared with tenant, allow access for users with TA access in that tenant
-    if (isSharedWithTenant && action === 'view') {
-        return true;
+    if (isSharedWithTenant) {
+        if (action !== 'view' && shareEntry.accessLevel === 'view_only') {
+            return false;
+        }
+
+        const effectiveClient = shareEntry.assignedClient || hiringRequest.client;
+        const effectiveRequestForAbac = {
+            ...(hiringRequest?.toObject ? hiringRequest.toObject() : hiringRequest),
+            client: effectiveClient
+        };
+
+        if (isHiringRequestAdmin(user) || hasGlobalRequisitionPermission(user, action)) {
+            return matchesTABacHiringRequest({
+                companyId,
+                user,
+                hiringRequest: effectiveRequestForAbac,
+                action
+            });
+        }
+
+        const userId = String(user._id);
+        const sharedAssignedIds = Array.isArray(shareEntry.assignedUsers)
+            ? shareEntry.assignedUsers.map((assignedUser) => String(assignedUser?._id || assignedUser))
+            : [];
+        const sharedAnalyticsIds = Array.isArray(shareEntry.analyticsViewers)
+            ? shareEntry.analyticsViewers.map((viewer) => String(viewer?._id || viewer))
+            : [];
+        const sharedPanelIds = Array.isArray(shareEntry.interviewPanel)
+            ? shareEntry.interviewPanel.map((panelUser) => String(panelUser?._id || panelUser))
+            : [];
+        const assignedClientNames = getAssignedClientNames(user).map(normalizeClientName);
+        const matchesSharedClient = Boolean(effectiveClient) && assignedClientNames.includes(normalizeClientName(effectiveClient));
+
+        let isInterviewer = false;
+        if (action === 'view') {
+            const mongoose = require('mongoose');
+            const Candidate = mongoose.model('Candidate');
+            const count = await Candidate.countDocuments({
+                hiringRequestId: hiringRequest._id,
+                $or: [
+                    { 'interviewRounds.assignedTo': user._id },
+                    { 'interviewRounds.evaluatedBy': user._id }
+                ],
+                isDeleted: { $ne: true }
+            });
+            isInterviewer = count > 0;
+        }
+
+        const hasSharedAssignment = sharedAssignedIds.includes(userId)
+            || matchesSharedClient
+            || (action === 'view' && (sharedAnalyticsIds.includes(userId) || sharedPanelIds.includes(userId) || isInterviewer));
+
+        if (!hasSharedAssignment) {
+            return action === 'view' ? true : false;
+        }
+
+        if (!hasAssignedRequisitionPermission(user, action) && !isInterviewer) {
+            return false;
+        }
+
+        return matchesTABacHiringRequest({
+            companyId,
+            user,
+            hiringRequest: effectiveRequestForAbac,
+            action
+        });
     }
 
     if (isHiringRequestAdmin(user) || hasGlobalRequisitionPermission(user, action)) {

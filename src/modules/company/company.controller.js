@@ -1,7 +1,10 @@
+const crypto = require('crypto');
+const mongoose = require('mongoose');
 const Company = require('../company/company.model');
 const User = require('../user/user.model');
 const Role = require('../user/role.model');
 const { invalidateTenantCache } = require('../../common/middleware/tenantMiddleware');
+const { invalidateAuthUserCache } = require('../../common/middleware/authMiddleware');
 const Permission = require('../user/permission.model');
 const ActivityLog = require('../system/activityLog.model');
 const Attendance = require('../attendance/model/attendance.model');
@@ -621,6 +624,17 @@ const updateCompany = async (req, res) => {
 
         await company.save();
         invalidateTenantCache(company.subdomain);
+        if (req.body.enabledModules !== undefined) {
+            const { clearAllAuthUserCache } = require('../../common/middleware/authMiddleware');
+            clearAllAuthUserCache();
+            const io = req.app?.get('io');
+            if (io) {
+                io.emit('company:modules_updated', {
+                    companyId: String(company._id),
+                    enabledModules: company.enabledModules || []
+                });
+            }
+        }
         console.log('[updateCompany] Save completed', {
             companyId: company._id.toString(),
             requireAttachmentAfterSave: company.settings?.timesheet?.requireAttachment
@@ -1050,6 +1064,137 @@ const deleteCustomEmploymentType = async (req, res) => {
     }
 };
 
+const ADMIN_PASSWORD_CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#$!';
+
+const generateTemporaryAdminPassword = (length = 12) => {
+    const bytes = crypto.randomBytes(length);
+    let generated = '';
+    for (let i = 0; i < length; i++) {
+        generated += ADMIN_PASSWORD_CHARSET[bytes[i] % ADMIN_PASSWORD_CHARSET.length];
+    }
+    return generated;
+};
+
+const findTenantAdminRoleIds = async (companyId) => {
+    const adminRoles = await Role.find({
+        companyId,
+        $or: [
+            { isSystem: true },
+            { name: { $regex: /^(admin|super admin|system admin)$/i } }
+        ]
+    }).select('_id').lean();
+
+    return adminRoles.map((role) => role._id);
+};
+
+// GET /api/superadmin/companies/:id/admins
+const getCompanyAdmins = async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: 'Invalid company ID' });
+        }
+
+        const company = await Company.findById(id).select('_id name subdomain').lean();
+        if (!company) {
+            return res.status(404).json({ message: 'Company not found' });
+        }
+
+        const adminRoleIds = await findTenantAdminRoleIds(company._id);
+        if (adminRoleIds.length === 0) {
+            return res.json({ admins: [] });
+        }
+
+        const admins = await User.find({
+            companyId: company._id,
+            roles: { $in: adminRoleIds }
+        })
+            .select('firstName lastName email isActive isPasswordResetRequired roles createdAt')
+            .populate('roles', 'name isSystem')
+            .sort({ createdAt: 1 })
+            .lean();
+
+        return res.json({ admins });
+    } catch (err) {
+        return res.status(500).json({ message: err.message });
+    }
+};
+
+// POST /api/superadmin/companies/:id/reset-admin-password
+const resetCompanyAdminPassword = async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: 'Invalid company ID' });
+        }
+
+        const company = await Company.findById(id).select('_id name subdomain').lean();
+        if (!company) {
+            return res.status(404).json({ message: 'Company not found' });
+        }
+
+        const adminRoleIds = await findTenantAdminRoleIds(company._id);
+        if (adminRoleIds.length === 0) {
+            return res.status(404).json({ message: 'No admin role found for this company' });
+        }
+
+        const { adminUserId, newPassword, requirePasswordReset = false } = req.body || {};
+        const userQuery = {
+            companyId: company._id,
+            roles: { $in: adminRoleIds }
+        };
+
+        if (adminUserId) {
+            if (!mongoose.Types.ObjectId.isValid(adminUserId)) {
+                return res.status(400).json({ message: 'Invalid admin user ID' });
+            }
+            userQuery._id = adminUserId;
+        }
+
+        const adminUser = await User.findOne(userQuery).sort({ createdAt: 1 });
+        if (!adminUser) {
+            return res.status(404).json({ message: 'Tenant admin user not found for this company' });
+        }
+
+        const hasCustomPassword = typeof newPassword === 'string' && newPassword.trim().length > 0;
+        if (newPassword !== undefined && typeof newPassword !== 'string') {
+            return res.status(400).json({ message: 'Password must be a string' });
+        }
+        if (hasCustomPassword && newPassword.length < 6) {
+            return res.status(400).json({ message: 'Password must be at least 6 characters long' });
+        }
+
+        const passwordToSet = hasCustomPassword ? newPassword : generateTemporaryAdminPassword();
+
+        adminUser.password = passwordToSet;
+        adminUser.isPasswordResetRequired = Boolean(requirePasswordReset);
+        await adminUser.save();
+        invalidateAuthUserCache(adminUser._id);
+
+        await logActivity('ADMIN_PASSWORD_RESET', 'User', adminUser._id, req.superAdmin, company._id, {
+            email: adminUser.email,
+            companyName: company.name,
+            subdomain: company.subdomain,
+            requirePasswordReset: adminUser.isPasswordResetRequired
+        });
+
+        return res.json({
+            message: `Password reset successfully for ${adminUser.email}`,
+            adminUser: {
+                _id: adminUser._id,
+                firstName: adminUser.firstName,
+                lastName: adminUser.lastName,
+                email: adminUser.email,
+                isActive: adminUser.isActive,
+                isPasswordResetRequired: adminUser.isPasswordResetRequired
+            },
+            ...(hasCustomPassword ? {} : { tempPassword: passwordToSet })
+        });
+    } catch (err) {
+        return res.status(500).json({ message: err.message });
+    }
+};
+
 module.exports = {
     getAllCompanies,
     getCompanyById,
@@ -1058,6 +1203,8 @@ module.exports = {
     toggleCompanyStatus,
     deleteCompany,
     getCompanyAnalytics,
+    getCompanyAdmins,
+    resetCompanyAdminPassword,
     getOwnAttendanceSettings,
     updateOwnAttendanceSettings,
     getOwnBrandingSettings,

@@ -243,18 +243,51 @@ const canAccessHiringRequestForCapability = async (hiringRequest, user, capabili
             return false;
         }
 
-        const hasTenantPermission = isHiringRequestAdmin(user)
-            || hasUnrestrictedCandidateCapabilityPermission(user, capability)
-            || hasCapabilityPermission(user, capability);
+        const effectiveClient = sharedEntry.assignedClient || hiringRequest.client;
+        const effectiveRequest = {
+            ...(hiringRequest?.toObject ? hiringRequest.toObject() : hiringRequest),
+            client: effectiveClient
+        };
 
-        if (!hasTenantPermission) {
+        if (isHiringRequestAdmin(user) || hasUnrestrictedCandidateCapabilityPermission(user, capability) || hasGlobalCapabilityPermission(user, capability)) {
+            return matchesTABacHiringRequest({
+                companyId: companyId || hiringRequest.companyId,
+                user,
+                hiringRequest: effectiveRequest,
+                action: getTABacActionForCapability(capability)
+            });
+        }
+
+        if (!hasAssignedCapabilityPermission(user, capability)) {
+            return false;
+        }
+
+        const userId = normalizeId(user?._id);
+        const sharedAssignedIds = Array.isArray(sharedEntry.assignedUsers)
+            ? sharedEntry.assignedUsers.map(normalizeId)
+            : [];
+        const sharedAnalyticsIds = Array.isArray(sharedEntry.analyticsViewers)
+            ? sharedEntry.analyticsViewers.map(normalizeId)
+            : [];
+        const sharedPanelIds = Array.isArray(sharedEntry.interviewPanel)
+            ? sharedEntry.interviewPanel.map(normalizeId)
+            : [];
+        const assignedClientNames = getAssignedClientNames(user).map((c) => String(c || '').trim().toLowerCase());
+        const isClientAssigned = Boolean(effectiveClient) && assignedClientNames.includes(String(effectiveClient).trim().toLowerCase());
+
+        let hasSharedBaseAccess = sharedAssignedIds.includes(userId) || isClientAssigned;
+        if (!hasSharedBaseAccess && [TA_CAPABILITIES.VIEW, TA_CAPABILITIES.MAKE_DECISION].includes(capability)) {
+            hasSharedBaseAccess = sharedAnalyticsIds.includes(userId) || sharedPanelIds.includes(userId);
+        }
+
+        if (!hasSharedBaseAccess) {
             return false;
         }
 
         return matchesTABacHiringRequest({
             companyId: companyId || hiringRequest.companyId,
             user,
-            hiringRequest,
+            hiringRequest: effectiveRequest,
             action: getTABacActionForCapability(capability)
         });
     }
@@ -328,6 +361,42 @@ const canAccessHiringRequestForCapability = async (hiringRequest, user, capabili
     });
 };
 
+const canViewerAccessCandidateBySegregation = (candidate, hiringRequest, companyId) => {
+    if (!candidate || !hiringRequest || !companyId) {
+        return true;
+    }
+
+    const viewerCompanyId = normalizeId(companyId);
+    const ownerCompanyId = normalizeId(hiringRequest.companyId);
+    if (!viewerCompanyId || viewerCompanyId === ownerCompanyId) {
+        return true;
+    }
+
+    if (!hiringRequest?.sharingSettings?.segregateTenantData) {
+        return true;
+    }
+
+    const shareEntry = getAcceptedSharedTenantEntry(hiringRequest, companyId);
+    if (!shareEntry) {
+        return false;
+    }
+
+    const submitterCompanyId = normalizeId(candidate?.submittedByCompanyId);
+    if (submitterCompanyId && submitterCompanyId === viewerCompanyId) {
+        return true;
+    }
+
+    if (shareEntry.shareType === 'public_applications') {
+        return Boolean(
+            candidate?.publicApplicationId ||
+            candidate?.isPublicApplication ||
+            candidate?.source === 'Public Application'
+        );
+    }
+
+    return false;
+};
+
 const canAccessCandidateThroughHiringRequest = async ({
     candidate,
     hiringRequest,
@@ -349,8 +418,12 @@ const canAccessCandidateThroughHiringRequest = async ({
                 { 'sharedTenants.companyId': companyId }
             ]
         })
-            .select('createdBy ownership assignedUsers analyticsViewers client clientConfidential hiringDetails sharedTenants companyId')
+            .select('createdBy ownership assignedUsers analyticsViewers client clientConfidential hiringDetails sharedTenants sharingSettings companyId')
             .lean();
+    }
+
+    if (!canViewerAccessCandidateBySegregation(candidate, resolvedHiringRequest, companyId)) {
+        return false;
     }
 
     if (capability === TA_CAPABILITIES.EVALUATE_ROUND) {

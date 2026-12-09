@@ -7,6 +7,152 @@ const { sendEmailForCompany, getCompanyEmailSettings, pickEmailAccount } = requi
 const mongoose = require('mongoose');
 const Company = require('../../company/company.model');
 
+const escapeHtmlText = (value = '') => String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const isHtmlContent = (text = '') => /<(p|div|table|tr|td|th|h[1-6]|ul|ol|li|br|strong|b|em|i|span|a)\b[^>]*>/i.test(String(text || ''));
+
+const htmlToPlainText = (html = '') => {
+    const raw = String(html || '');
+    if (!raw) return '';
+    if (!isHtmlContent(raw)) return raw;
+
+    return raw
+        .replace(/<style[\s\S]*?<\/style>/gi, '')
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(p|div|h[1-6]|tr|li|blockquote)>/gi, '\n')
+        .replace(/<li[^>]*>/gi, '• ')
+        .replace(/<\/t[dh]>\s*<t[dh][^>]*>/gi, ' ')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'")
+        .replace(/&bull;/gi, '•')
+        .replace(/\r\n|\r/g, '\n')
+        .split('\n')
+        .map((line) => line.replace(/[ \t]+$/g, '').replace(/^\s+/, ''))
+        .join('\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+};
+
+const buildDefaultPlainCandidateBody = ({ roleTitle = '', clientName = '', candidateLocation = '' }) => {
+    const lines = [
+        
+        'Hello {{candidateName}},',
+        '',
+        `We are pleased to inform you that your interview for {{roundName}}${roleTitle ? ` for the position of ${roleTitle}` : ''} has been scheduled.`,
+        '',
+        'Date & Time: {{scheduledDate}}',
+        'Interview Round: {{roundName}}',
+        'Interviewer(s): {{interviewerName}}'
+    ];
+    if (candidateLocation) {
+        lines.push(`Location: ${candidateLocation}`);
+    }
+    lines.push(
+        '{{customFields}}',
+        '',
+        'If you have any questions or need further details, feel free to reply to this email.',
+        '',
+        'Best Regards,',
+        'Talent Acquisition Team'
+    );
+    if (clientName) {
+        lines.push(clientName);
+    }
+    return lines.join('\n');
+};
+
+const buildDefaultPlainInterviewerBody = ({ roleTitle = '', candidateLocation = '' }) => {
+    const lines = [
+    
+        'Hello {{interviewerName}},',
+        '',
+        `You have been assigned to conduct an interview for candidate {{candidateName}} for the round {{roundName}}${roleTitle ? ` (${roleTitle})` : ''}.`,
+        '',
+        'Candidate: {{candidateName}} ({{candidateEmail}})',
+        'Phone: {{phone}}',
+        'Date & Time: {{scheduledDate}}',
+        'Role / Position: {{roleTitle}}'
+    ];
+    if (candidateLocation) {
+        lines.push(`Location: ${candidateLocation}`);
+    }
+    lines.push(
+        '{{customFields}}',
+        '',
+        'Please log in to your portal to submit evaluation feedback after the interview.'
+    );
+    return lines.join('\n');
+};
+
+const buildCustomFieldsPlainText = (validFields = []) => {
+    if (!Array.isArray(validFields) || validFields.length === 0) return '';
+    const rows = validFields.map((f) => `${f.key}: ${f.value || 'N/A'}`);
+    return `Interview Details & Additional Information:\n${rows.join('\n')}`;
+};
+
+const preservePlainTextLineSpaces = (line = '') => {
+    const expandedTabs = String(line || '').replace(/\t/g, '    ');
+    return expandedTabs
+        .replace(/^ +/, (spaces) => '&nbsp;'.repeat(spaces.length))
+        .replace(/ {2,}/g, (spaces) => ` ${'&nbsp;'.repeat(spaces.length - 1)}`);
+};
+
+const compilePlainTextToEmailHtml = (plainTextWithTokens = '', customFieldsHtml = '') => {
+    const CUSTOM_FIELDS_MARKER = '__CUSTOM_FIELDS_BLOCK__';
+    let normalized = String(plainTextWithTokens || '').replace(/\r\n|\r/g, '\n');
+
+    const hasCustomFieldsTag = /\{{1,2}(customFields|customFieldsTable|additionalDetails|custom_fields)\}{1,2}/i.test(normalized);
+    if (hasCustomFieldsTag) {
+        normalized = normalized.replace(
+            customFieldsHtml
+                ? /[ \t]*\{{1,2}(customFields|customFieldsTable|additionalDetails|custom_fields)\}{1,2}[ \t]*/gi
+                : /[ \t]*\{{1,2}(customFields|customFieldsTable|additionalDetails|custom_fields)\}{1,2}[ \t]*(?:\r?\n)?/gi,
+            customFieldsHtml ? `\n${CUSTOM_FIELDS_MARKER}\n` : ''
+        );
+    } else if (customFieldsHtml) {
+        const signatureRegex = /(\n\s*)?\b(regards|best regards|kind regards|warm regards|thanks\s*&\s*regards|thanks|sincerely)\b([\s\S]*)/i;
+        if (signatureRegex.test(normalized)) {
+            normalized = normalized.replace(signatureRegex, `\n${CUSTOM_FIELDS_MARKER}\n$1$2$3`);
+        } else {
+            normalized = `${normalized}\n\n${CUSTOM_FIELDS_MARKER}`;
+        }
+    }
+
+    const htmlLines = normalized.split('\n').map((line) => {
+        if (line === CUSTOM_FIELDS_MARKER) {
+            return CUSTOM_FIELDS_MARKER;
+        }
+        const escaped = escapeHtmlText(line);
+        return preservePlainTextLineSpaces(escaped);
+    });
+
+    let joinedHtml = '';
+    htmlLines.forEach((lineHtml, idx) => {
+        if (lineHtml === CUSTOM_FIELDS_MARKER) {
+            joinedHtml += customFieldsHtml;
+        } else {
+            joinedHtml += lineHtml;
+            const nextIsMarker = htmlLines[idx + 1] === CUSTOM_FIELDS_MARKER;
+            if (idx < htmlLines.length - 1 && !nextIsMarker) {
+                joinedHtml += '<br />';
+            }
+        }
+    });
+
+    return `<div style="font-family: Arial, sans-serif; color: #334155; font-size: 14px; line-height: 1.6; max-width: 600px; margin: 0 auto;">${joinedHtml}</div>`;
+};
+
 const getCompanyTimezone = async (companyId) => {
     try {
         if (!companyId) return 'Asia/Kolkata';
@@ -154,6 +300,8 @@ const sendInterviewScheduleEmails = async ({
     emailAccountId,
     customSubject,
     customHtmlBody,
+    interviewerCustomSubject,
+    interviewerCustomBody,
     sendCandidateEmail = true,
     sendInterviewerEmail = true
 }) => {
@@ -172,20 +320,24 @@ const sendInterviewScheduleEmails = async ({
         const effectiveEmailAccountId = emailAccountId || round.emailAccountId || undefined;
         const effectiveCustomSubject = customSubject || round.customSubject || undefined;
         const effectiveCustomHtmlBody = customHtmlBody || round.customHtmlBody || undefined;
+        const effectiveInterviewerCustomSubject = interviewerCustomSubject || undefined;
+        const effectiveInterviewerCustomBody = interviewerCustomBody || undefined;
 
         let customFieldsHtml = '';
+        let customFieldsText = '';
         if (Array.isArray(round.customFields) && round.customFields.length > 0) {
             const validFields = round.customFields.filter(f => f.key && String(f.key).trim());
             if (validFields.length > 0) {
+                customFieldsText = buildCustomFieldsPlainText(validFields);
                 const rowsHtml = validFields.map(f => `
                     <tr>
-                        <td style="padding: 8px 12px; font-weight: bold; color: #334155; border-bottom: 1px solid #e2e8f0; width: 35%;">${f.key}:</td>
-                        <td style="padding: 8px 12px; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${f.value || 'N/A'}</td>
+                        <td style="padding: 8px 12px; font-weight: bold; color: #334155; border-bottom: 1px solid #e2e8f0; width: 35%;">${escapeHtmlText(f.key)}:</td>
+                        <td style="padding: 8px 12px; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${escapeHtmlText(f.value || 'N/A')}</td>
                     </tr>
                 `).join('');
 
                 customFieldsHtml = `
-                    <div style="margin-top: 20px; padding: 16px; background-color: #f8fafc; border-radius: 12px; border: 1px solid #cbd5e1;">
+                    <div style="margin: 16px 0; padding: 16px; background-color: #f8fafc; border-radius: 12px; border: 1px solid #cbd5e1;">
                         <h4 style="margin: 0 0 12px 0; color: #1e293b; font-size: 14px; font-weight: bold;">Interview Details & Additional Information:</h4>
                         <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
                             ${rowsHtml}
@@ -245,13 +397,11 @@ const sendInterviewScheduleEmails = async ({
                 .replace(/\{\{?currentDate\}\}?/gi, new Date().toLocaleDateString('en-US', { dateStyle: 'medium' }))
                 .replace(/\{\{?currentYear\}\}?/gi, String(new Date().getFullYear()));
 
-            const isOriginalHtml = /<(p|div|table|tr|td|h[1-6]|ul|ol|li|br|strong|b|em|i)\b[^>]*>/i.test(text);
+            const isOriginalHtml = isHtmlContent(text);
 
             if (isBody) {
                 if (!isOriginalHtml) {
-                    processed = processed.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-                    processed = processed.replace(/^(\s*)[\*\-]\s+(.+)$/gm, '$1&bull; $2');
-                    processed = processed.replace(/\r\n|\r|\n/g, '<br />');
+                    return compilePlainTextToEmailHtml(processed, customFieldsHtml);
                 }
 
                 const hasCustomFieldsTag = /\{{1,2}(customFields|customFieldsTable|additionalDetails|custom_fields)\}{1,2}/i.test(processed);
@@ -271,52 +421,64 @@ const sendInterviewScheduleEmails = async ({
             return processed;
         };
 
+        const processPlainText = (text = '') => {
+            if (!text) return '';
+            const candFirstName = candidateDisplayName ? candidateDisplayName.split(' ')[0] : 'Candidate';
+            const candLastName = candidateDisplayName ? candidateDisplayName.split(' ').slice(1).join(' ') : '';
+            let processed = String(text)
+                .replace(/\{\{?candidateName\}\}?/gi, candidateDisplayName)
+                .replace(/\{\{?fullName\}\}?/gi, candidateDisplayName)
+                .replace(/\{\{?firstName\}\}?/gi, candFirstName)
+                .replace(/\{\{?lastName\}\}?/gi, candLastName)
+                .replace(/\{\{?candidateEmail\}\}?/gi, candidate.email || '')
+                .replace(/\{\{?workEmail\}\}?/gi, candidate.email || '')
+                .replace(/\{\{?email\}\}?/gi, candidate.email || '')
+                .replace(/\{\{?phone\}\}?/gi, candidatePhone || 'N/A')
+                .replace(/\{\{?mobile\}\}?/gi, candidatePhone || 'N/A')
+                .replace(/\{\{?phoneNumber\}\}?/gi, candidatePhone || 'N/A')
+                .replace(/\{\{?roleTitle\}\}?/gi, roleTitle || 'Open Position')
+                .replace(/\{\{?jobTitle\}\}?/gi, roleTitle || 'Open Position')
+                .replace(/\{\{?designation\}\}?/gi, roleTitle || 'Open Position')
+                .replace(/\{\{?roundName\}\}?/gi, roundDisplayName)
+                .replace(/\{\{?interviewRound\}\}?/gi, roundDisplayName)
+                .replace(/\{\{?scheduledDate\}\}?/gi, scheduledDateFormatted)
+                .replace(/\{\{?interviewDate\}\}?/gi, scheduledDateFormatted)
+                .replace(/\{\{?interviewTime\}\}?/gi, scheduledDateFormatted)
+                .replace(/\{\{?interviewerName\}\}?/gi, interviewersList)
+                .replace(/\{\{?clientName\}\}?/gi, clientName || 'Our Company')
+                .replace(/\{\{?client\}\}?/gi, clientName || 'Our Company')
+                .replace(/\{\{?companyName\}\}?/gi, clientName || 'Our Company')
+                .replace(/\{\{?company\}\}?/gi, clientName || 'Our Company')
+                .replace(/\{\{?location\}\}?/gi, candidateLocation || 'Online / Virtual')
+                .replace(/\{\{?workLocation\}\}?/gi, candidateLocation || 'Online / Virtual')
+                .replace(/\{\{?currentDate\}\}?/gi, new Date().toLocaleDateString('en-US', { dateStyle: 'medium' }))
+                .replace(/\{\{?currentYear\}\}?/gi, String(new Date().getFullYear()));
+
+            return processed.replace(
+                customFieldsText
+                    ? /[ \t]*\{{1,2}(customFields|customFieldsTable|additionalDetails|custom_fields)\}{1,2}[ \t]*/gi
+                    : /[ \t]*\{{1,2}(customFields|customFieldsTable|additionalDetails|custom_fields)\}{1,2}[ \t]*(?:\r?\n)?/gi,
+                customFieldsText ? `\n${customFieldsText}\n` : ''
+            );
+        };
+
         const defaultSubject = `Interview Scheduled: ${roundDisplayName} - ${candidateDisplayName}`;
-        const defaultCandidateBody = `
-            <div style="font-family: Arial, sans-serif; color: #334155; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-                <h2 style="color: #2563eb; margin-top: 0; font-size: 20px; font-weight: bold;">Interview Invitation</h2>
-                <p style="font-size: 15px; margin: 16px 0;">Hello <strong>{{candidateName}}</strong>,</p>
-                <p style="font-size: 14px; margin: 12px 0;">We are pleased to inform you that your interview for <strong>{{roundName}}</strong>${roleTitle ? ` for the position of <strong>${roleTitle}</strong>` : ''} has been scheduled.</p>
-                <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 20px 0;">
-                    <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-                        <tr>
-                            <td style="padding: 6px 0; color: #64748b; font-weight: 600; width: 35%;">Date & Time:</td>
-                            <td style="padding: 6px 0; color: #0f172a; font-weight: 600;">{{scheduledDate}}</td>
-                        </tr>
-                        <tr>
-                            <td style="padding: 6px 0; color: #64748b; font-weight: 600;">Interview Round:</td>
-                            <td style="padding: 6px 0; color: #0f172a;">{{roundName}}</td>
-                        </tr>
-                        <tr>
-                            <td style="padding: 6px 0; color: #64748b; font-weight: 600;">Interviewer(s):</td>
-                            <td style="padding: 6px 0; color: #0f172a;">{{interviewerName}}</td>
-                        </tr>
-                        ${candidateLocation ? `
-                        <tr>
-                            <td style="padding: 6px 0; color: #64748b; font-weight: 600;">Location:</td>
-                            <td style="padding: 6px 0; color: #0f172a;">${candidateLocation}</td>
-                        </tr>` : ''}
-                    </table>
-                </div>
-                ${customFieldsHtml}
-                <p style="margin-top: 24px; font-size: 14px; color: #475569;">If you have any questions or need further details, feel free to reply to this email.</p>
-                <p style="margin-top: 20px; font-size: 14px; color: #334155; line-height: 1.5;">
-                    Best Regards,<br />
-                    <strong>Talent Acquisition Team</strong>
-                    ${clientName ? `<br /><span style="color: #64748b; font-size: 12px;">${clientName}</span>` : ''}
-                </p>
-            </div>
-        `;
+        const defaultCandidateBody = buildDefaultPlainCandidateBody({
+            roleTitle,
+            clientName,
+            candidateLocation
+        });
 
         const senderAccount = await resolveSenderAccountDetails(companyId, effectiveEmailAccountId);
 
         // 1. Send Candidate Email
         if (sendCandidateEmail !== false && candidate.email) {
             const rawSubjectText = effectiveCustomSubject || template?.subject;
-            const rawBodyText = effectiveCustomHtmlBody || template?.htmlBody;
+            const rawBodyText = effectiveCustomHtmlBody || template?.htmlBody || defaultCandidateBody;
 
             const subject = rawSubjectText ? processTemplate(rawSubjectText, false) : defaultSubject;
-            const htmlBody = rawBodyText ? processTemplate(rawBodyText, true) : processTemplate(defaultCandidateBody, true);
+            const htmlBody = processTemplate(rawBodyText, true);
+            const textBody = isHtmlContent(rawBodyText) ? htmlToPlainText(htmlBody) : processPlainText(rawBodyText);
             let sendSuccess = false;
             let sendError = null;
 
@@ -329,6 +491,7 @@ const sendInterviewScheduleEmails = async ({
                     bcc: effectiveBcc || undefined,
                     subject,
                     html: htmlBody,
+                    text: textBody,
                     user,
                     throwOnError: true
                 });
@@ -422,29 +585,29 @@ const sendInterviewScheduleEmails = async ({
 
         // 2. Send Interviewer(s) Notification
         if (sendInterviewerEmail !== false && Array.isArray(round.assignedTo) && round.assignedTo.length > 0) {
+            const defaultInterviewerSubject = `[Interviewer Notice] Interview Scheduled: ${roundDisplayName} - ${candidateDisplayName}`;
+            const defaultInterviewerBody = buildDefaultPlainInterviewerBody({
+                roleTitle,
+                candidateLocation
+            });
+            const rawInterviewerSubjectTemplate = effectiveInterviewerCustomSubject || defaultInterviewerSubject;
+            const rawInterviewerBodyTemplate = effectiveInterviewerCustomBody || defaultInterviewerBody;
+
             for (const interviewerObj of round.assignedTo) {
                 const email = typeof interviewerObj === 'object' ? interviewerObj.email : null;
                 const interviewerName = typeof interviewerObj === 'object'
                     ? ([interviewerObj.firstName, interviewerObj.lastName].filter(Boolean).join(' ') || interviewerObj.email || 'Interviewer')
                     : 'Interviewer';
                 if (email) {
-                    const subject = `[Interviewer Notice] Interview Scheduled: ${round.levelName || 'Interview Round'} - ${candidate.candidateName}`;
-                    const interviewerHtmlBody = `
-                        <div style="font-family: Arial, sans-serif; color: #334155; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
-                            <h2 style="color: #2563eb; margin-top: 0;">New Interview Assignment</h2>
-                            <p>Hello <strong>${interviewerName}</strong>,</p>
-                            <p>You have been assigned to conduct an interview for candidate <strong>${candidate.candidateName}</strong> for the round <strong>${round.levelName || 'Interview Round'}</strong> (${roleTitle || 'Role'}).</p>
-                            <div style="background: #f1f5f9; padding: 12px 16px; border-radius: 8px; margin: 16px 0;">
-                                <p style="margin: 4px 0;"><strong>Candidate:</strong> ${candidate.candidateName} (${candidate.email || 'N/A'})</p>
-                                <p style="margin: 4px 0;"><strong>Phone:</strong> ${candidatePhone || 'N/A'}</p>
-                                <p style="margin: 4px 0;"><strong>Date & Time:</strong> ${scheduledDateFormatted}</p>
-                                <p style="margin: 4px 0;"><strong>Role / Position:</strong> ${roleTitle || 'N/A'}</p>
-                                ${candidateLocation ? `<p style="margin: 4px 0;"><strong>Location:</strong> ${candidateLocation}</p>` : ''}
-                            </div>
-                            ${customFieldsHtml}
-                            <p style="margin-top: 20px; color: #64748b; font-size: 12px;">Please log in to your portal to submit evaluation feedback after the interview.</p>
-                        </div>
-                    `;
+                    const replaceInterviewerTag = (val = '') => String(val || '').replace(/\{\{?interviewerName\}\}?/gi, interviewerName);
+                    const personalizedSubjectTemplate = replaceInterviewerTag(rawInterviewerSubjectTemplate);
+                    const personalizedBodyTemplate = replaceInterviewerTag(rawInterviewerBodyTemplate);
+
+                    const interviewerSubject = processTemplate(personalizedSubjectTemplate, false);
+                    const interviewerHtmlBody = processTemplate(personalizedBodyTemplate, true);
+                    const interviewerTextBody = isHtmlContent(personalizedBodyTemplate)
+                        ? htmlToPlainText(interviewerHtmlBody)
+                        : processPlainText(personalizedBodyTemplate);
 
                     let intSuccess = false;
                     let intError = null;
@@ -453,8 +616,9 @@ const sendInterviewScheduleEmails = async ({
                             companyId,
                             emailAccountId: effectiveEmailAccountId,
                             to: email,
-                            subject,
+                            subject: interviewerSubject,
                             html: interviewerHtmlBody,
+                            text: interviewerTextBody,
                             user,
                             throwOnError: true
                         });
@@ -480,7 +644,7 @@ const sendInterviewScheduleEmails = async ({
                             recipientEmail: email,
                             templateId: template?._id || null,
                             templateName: 'Interviewer Notice',
-                            subject,
+                            subject: interviewerSubject,
                             body: interviewerHtmlBody,
                             status: intSuccess && !intError ? 'Sent' : 'Failed',
                             errorReason: intError?.message || (intSuccess ? undefined : 'Delivery failed'),
@@ -787,7 +951,7 @@ const updateInterviewRound = async (req, res) => {
 const sendInterviewRoundEmail = async (req, res) => {
     try {
         const { id, roundId } = req.params;
-        const { emailTemplateId, emailAccountId, cc, bcc, customFields, customSubject, customHtmlBody } = req.body;
+        const { emailTemplateId, emailAccountId, cc, bcc, customFields, customSubject, customHtmlBody, interviewerCustomSubject, interviewerCustomBody } = req.body;
 
         const { candidate, viewOnlyBlocked } = await findCandidateForTenant(id, req.companyId, { requireWrite: true });
         if (viewOnlyBlocked) {
@@ -840,6 +1004,8 @@ const sendInterviewRoundEmail = async (req, res) => {
             emailAccountId: emailAccountId || round.emailAccountId,
             customSubject,
             customHtmlBody,
+            interviewerCustomSubject,
+            interviewerCustomBody,
             sendCandidateEmail: shouldSendCandidate,
             sendInterviewerEmail: shouldSendInterviewer
         });
@@ -918,13 +1084,13 @@ const previewInterviewRoundEmail = async (req, res) => {
         if (validFields.length > 0) {
             const rowsHtml = validFields.map(f => `
                 <tr>
-                    <td style="padding: 8px 12px; font-weight: bold; color: #334155; border-bottom: 1px solid #e2e8f0; width: 35%;">${f.key}:</td>
-                    <td style="padding: 8px 12px; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${f.value || 'N/A'}</td>
+                    <td style="padding: 8px 12px; font-weight: bold; color: #334155; border-bottom: 1px solid #e2e8f0; width: 35%;">${escapeHtmlText(f.key)}:</td>
+                    <td style="padding: 8px 12px; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${escapeHtmlText(f.value || 'N/A')}</td>
                 </tr>
             `).join('');
 
             customFieldsHtml = `
-                <div style="margin-top: 20px; padding: 16px; background-color: #f8fafc; border-radius: 12px; border: 1px solid #cbd5e1;">
+                <div style="margin: 16px 0; padding: 16px; background-color: #f8fafc; border-radius: 12px; border: 1px solid #cbd5e1;">
                     <h4 style="margin: 0 0 12px 0; color: #1e293b; font-size: 14px; font-weight: bold;">Interview Details & Additional Information:</h4>
                     <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
                         ${rowsHtml}
@@ -967,13 +1133,11 @@ const previewInterviewRoundEmail = async (req, res) => {
                 .replace(/\{\{?currentDate\}\}?/gi, new Date().toLocaleDateString('en-US', { dateStyle: 'medium' }))
                 .replace(/\{\{?currentYear\}\}?/gi, String(new Date().getFullYear()));
 
-            const isOriginalHtml = /<(p|div|table|tr|td|h[1-6]|ul|ol|li|br|strong|b|em|i)\b[^>]*>/i.test(text);
+            const isOriginalHtml = isHtmlContent(text);
 
             if (isBody) {
                 if (!isOriginalHtml) {
-                    processed = processed.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-                    processed = processed.replace(/^(\s*)[\*\-]\s+(.+)$/gm, '$1&bull; $2');
-                    processed = processed.replace(/\r\n|\r|\n/g, '<br />');
+                    return compilePlainTextToEmailHtml(processed, customFieldsHtml);
                 }
 
                 const hasCustomFieldsTag = /\{{1,2}(customFields|customFieldsTable|additionalDetails|custom_fields)\}{1,2}/i.test(processed);
@@ -994,68 +1158,55 @@ const previewInterviewRoundEmail = async (req, res) => {
         };
 
         const defaultSubject = `Interview Scheduled: ${roundDisplayName} - ${candidateDisplayName}`;
-        const defaultCandidateBody = `
-            <div style="font-family: Arial, sans-serif; color: #334155; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-                <h2 style="color: #2563eb; margin-top: 0; font-size: 20px; font-weight: bold;">Interview Invitation</h2>
-                <p style="font-size: 15px; margin: 16px 0;">Hello <strong>{{candidateName}}</strong>,</p>
-                <p style="font-size: 14px; margin: 12px 0;">We are pleased to inform you that your interview for <strong>{{roundName}}</strong>${roleTitle ? ` for the position of <strong>${roleTitle}</strong>` : ''} has been scheduled.</p>
-                <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 20px 0;">
-                    <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-                        <tr>
-                            <td style="padding: 6px 0; color: #64748b; font-weight: 600; width: 35%;">Date & Time:</td>
-                            <td style="padding: 6px 0; color: #0f172a; font-weight: 600;">{{scheduledDate}}</td>
-                        </tr>
-                        <tr>
-                            <td style="padding: 6px 0; color: #64748b; font-weight: 600;">Interview Round:</td>
-                            <td style="padding: 6px 0; color: #0f172a;">{{roundName}}</td>
-                        </tr>
-                        <tr>
-                            <td style="padding: 6px 0; color: #64748b; font-weight: 600;">Interviewer(s):</td>
-                            <td style="padding: 6px 0; color: #0f172a;">{{interviewerName}}</td>
-                        </tr>
-                        ${candidateLocation ? `
-                        <tr>
-                            <td style="padding: 6px 0; color: #64748b; font-weight: 600;">Location:</td>
-                            <td style="padding: 6px 0; color: #0f172a;">${candidateLocation}</td>
-                        </tr>` : ''}
-                    </table>
-                </div>
-                ${customFieldsHtml}
-                <p style="margin-top: 24px; font-size: 14px; color: #475569;">If you have any questions or need further details, feel free to reply to this email.</p>
-                <p style="margin-top: 20px; font-size: 14px; color: #334155; line-height: 1.5;">
-                    Best Regards,<br />
-                    <strong>Talent Acquisition Team</strong>
-                    ${clientName ? `<br /><span style="color: #64748b; font-size: 12px;">${clientName}</span>` : ''}
-                </p>
-            </div>
-        `;
+        const defaultCandidateBody = buildDefaultPlainCandidateBody({
+            roleTitle,
+            clientName,
+            candidateLocation
+        });
 
-        const customSubjectInput = req.body?.customSubject || req.query?.customSubject;
-        const customHtmlBodyInput = req.body?.customHtmlBody || req.query?.customHtmlBody;
+        const customSubjectInput = req.body?.customSubject ?? req.query?.customSubject;
+        const customHtmlBodyInput = req.body?.customHtmlBody ?? req.query?.customHtmlBody;
 
-        const rawSubject = customSubjectInput || template?.subject || defaultSubject;
-        const rawBody = customHtmlBodyInput || template?.htmlBody || defaultCandidateBody;
+        const rawSubject = (customSubjectInput !== undefined && customSubjectInput !== '')
+            ? customSubjectInput
+            : (template?.subject || defaultSubject);
+
+        let rawBody = '';
+        if (customHtmlBodyInput !== undefined && customHtmlBodyInput !== '') {
+            rawBody = isHtmlContent(customHtmlBodyInput) ? htmlToPlainText(customHtmlBodyInput) : customHtmlBodyInput;
+        } else if (template?.htmlBody) {
+            rawBody = isHtmlContent(template.htmlBody) ? htmlToPlainText(template.htmlBody) : template.htmlBody;
+        } else {
+            rawBody = defaultCandidateBody;
+        }
 
         const subject = processTemplate(rawSubject, false);
         const htmlBody = processTemplate(rawBody, true);
 
-        const interviewerSubject = `[Interviewer Notice] Interview Scheduled: ${round.levelName || 'Interview Round'} - ${candidate.candidateName}`;
-        const interviewerHtmlBody = `
-            <div style="font-family: Arial, sans-serif; color: #334155; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
-                <h2 style="color: #2563eb; margin-top: 0;">New Interview Assignment</h2>
-                <p>Hello <strong>${interviewersList}</strong>,</p>
-                <p>You have been assigned to conduct an interview for candidate <strong>${candidate.candidateName}</strong> for the round <strong>${round.levelName || 'Interview Round'}</strong> (${roleTitle || 'Role'}).</p>
-                <div style="background: #f1f5f9; padding: 12px 16px; border-radius: 8px; margin: 16px 0;">
-                    <p style="margin: 4px 0;"><strong>Candidate:</strong> ${candidate.candidateName} (${candidate.email || 'N/A'})</p>
-                    <p style="margin: 4px 0;"><strong>Phone:</strong> ${candidatePhone || 'N/A'}</p>
-                    <p style="margin: 4px 0;"><strong>Date & Time:</strong> ${scheduledDateFormatted}</p>
-                    <p style="margin: 4px 0;"><strong>Role / Position:</strong> ${roleTitle || 'N/A'}</p>
-                    ${candidateLocation ? `<p style="margin: 4px 0;"><strong>Location:</strong> ${candidateLocation}</p>` : ''}
-                </div>
-                ${customFieldsHtml}
-                <p style="margin-top: 20px; color: #64748b; font-size: 12px;">Please log in to your portal to submit evaluation feedback after the interview.</p>
-            </div>
-        `;
+        const defaultInterviewerSubject = `[Interviewer Notice] Interview Scheduled: ${roundDisplayName} - ${candidateDisplayName}`;
+        const defaultInterviewerBody = buildDefaultPlainInterviewerBody({
+            roleTitle,
+            candidateLocation
+        });
+
+        const interviewerCustomSubjectInput = req.body?.interviewerCustomSubject ?? req.query?.interviewerCustomSubject;
+        const interviewerCustomBodyInput = req.body?.interviewerCustomBody ?? req.query?.interviewerCustomBody;
+
+        const rawInterviewerSubject = (interviewerCustomSubjectInput !== undefined && interviewerCustomSubjectInput !== '')
+            ? interviewerCustomSubjectInput
+            : defaultInterviewerSubject;
+
+        let rawInterviewerBody = '';
+        if (interviewerCustomBodyInput !== undefined && interviewerCustomBodyInput !== '') {
+            rawInterviewerBody = isHtmlContent(interviewerCustomBodyInput)
+                ? htmlToPlainText(interviewerCustomBodyInput)
+                : interviewerCustomBodyInput;
+        } else {
+            rawInterviewerBody = defaultInterviewerBody;
+        }
+
+        const interviewerSubject = processTemplate(rawInterviewerSubject, false);
+        const interviewerHtmlBody = processTemplate(rawInterviewerBody, true);
 
         res.status(200).json({
             candidateName: candidate.candidateName,
@@ -1070,6 +1221,8 @@ const previewInterviewRoundEmail = async (req, res) => {
             rawBody,
             interviewerSubject,
             interviewerHtmlBody,
+            rawInterviewerSubject,
+            rawInterviewerBody,
             customFields: validFields,
             scheduledDateFormatted,
             cc: round.cc || '',

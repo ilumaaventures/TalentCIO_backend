@@ -38,6 +38,7 @@ const candidateController = {
     getCandidateDetailsById: candidateCrudController.getCandidateDetailsById,
     updateCandidate: candidateCrudController.updateCandidate,
     deleteCandidate: candidateCrudController.deleteCandidate,
+    bulkDeleteCandidates: candidateCrudController.bulkDeleteCandidates,
 
     updateCandidateStatus: candidateStatusController.updateCandidateStatus,
     updateCandidateRemark: candidateStatusController.updateCandidateRemark,
@@ -99,6 +100,7 @@ router.delete('/sources/:id', protect, authorizeAny(['ta.candidate.manage.assign
 router.get('/global/public-applications/search', protect, authorizeAny(candidateViewPermissions), candidateController.globalSearchPublicApplications);
 router.get('/global/search', protect, authorizeAny(candidateViewPermissions), candidateController.globalSearchCandidates);
 router.post('/', protect, authorizeAny(candidateCreatePermissions), candidateController.createCandidate);
+router.post('/bulk-delete', protect, authorizeAny([...candidateEditPermissions, 'ta.delete']), candidateController.bulkDeleteCandidates);
 router.get('/:hiringRequestId/card-filters', protect, candidateController.getCandidateCardFilters);
 router.get('/:hiringRequestId/round-summary', protect, candidateController.getCandidateRoundSummary);
 router.get('/:hiringRequestId/interview-details', protect, candidateController.getCandidateInterviewDetails);

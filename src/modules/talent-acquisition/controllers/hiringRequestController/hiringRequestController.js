@@ -59,7 +59,10 @@ const populateFullHiringRequestDoc = (query) => {
         .populate('previousRequestId', 'requestId roleDetails status isPublic isJobVisible isResourceGatewayPublic wasEverPublished createdAt closedAt updatedAt')
         .populate('reopenedToId', 'requestId roleDetails status isPublic isJobVisible isResourceGatewayPublic wasEverPublished createdAt closedAt updatedAt')
         .populate('sharedTenants.companyId', 'name subdomain email settings.logo')
-        .populate('sharedTenants.sharedBy', 'firstName lastName email');
+        .populate('sharedTenants.sharedBy', 'firstName lastName email')
+        .populate('sharedTenants.assignedUsers', 'firstName lastName email employeeCode profilePicture')
+        .populate('sharedTenants.analyticsViewers', 'firstName lastName email employeeCode profilePicture')
+        .populate('sharedTenants.interviewPanel', 'firstName lastName email employeeCode profilePicture');
 };
 
 exports.createHiringRequest = async (req, res) => {
@@ -546,6 +549,12 @@ exports.getHiringRequests = async (req, res) => {
                         r.client = shareEntry.assignedClient;
                     }
                     r.assignedClient = shareEntry?.assignedClient || '';
+                    r.assignedUsers = Array.isArray(shareEntry?.assignedUsers) ? shareEntry.assignedUsers : [];
+                    r.analyticsViewers = Array.isArray(shareEntry?.analyticsViewers) ? shareEntry.analyticsViewers : [];
+                    r.ownership = {
+                        ...(r.ownership || {}),
+                        interviewPanel: Array.isArray(shareEntry?.interviewPanel) ? shareEntry.interviewPanel : []
+                    };
                     r.sharedAt = shareEntry?.sharedAt || r.updatedAt || r.createdAt;
                     r.originCompanyName = r.companyId?.name || '';
                     r.originCompanySubdomain = r.companyId?.subdomain || '';
@@ -565,6 +574,10 @@ exports.getHiringRequests = async (req, res) => {
                         }))
                         : [];
                 }
+                r.sharingSettings = {
+                    segregateTenantData: Boolean(r.sharingSettings?.segregateTenantData),
+                    allowDuplicateCandidates: Boolean(r.sharingSettings?.allowDuplicateCandidates)
+                };
             });
         }
 
@@ -585,14 +598,29 @@ exports.getHiringRequestPhases = async (req, res) => {
     try {
         const hiringRequest = await HiringRequest.findOne({
             _id: req.params.id,
-            companyId: req.companyId
-        }).select('recruitmentPhases');
+            $or: [
+                { companyId: req.companyId },
+                {
+                    sharedTenants: {
+                        $elemMatch: {
+                            companyId: req.companyId,
+                            status: { $nin: ['Pending', 'Rejected'] }
+                        }
+                    }
+                }
+            ]
+        }).select('companyId sharedTenants phases recruitmentPhases useDynamicPhases ownership assignedUsers analyticsViewers client');
 
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found' });
         }
 
-        res.json(hiringRequest.recruitmentPhases || []);
+        const hasAccess = await canAccessHiringRequest(hiringRequest, req.companyId, req.user, { action: 'view' });
+        if (!hasAccess) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to view this hiring request' });
+        }
+
+        res.json(hiringRequest.recruitmentPhases || hiringRequest.phases || []);
     } catch (error) {
         console.error('Error fetching hiring request phases:', error);
         res.status(500).json({ message: 'Failed to fetch hiring request phases', error: error.message });
@@ -645,6 +673,12 @@ exports.getHiringRequestById = async (req, res) => {
                 hrObj.client = shareEntry.assignedClient;
             }
             hrObj.assignedClient = shareEntry?.assignedClient || '';
+            hrObj.assignedUsers = Array.isArray(shareEntry?.assignedUsers) ? shareEntry.assignedUsers : [];
+            hrObj.analyticsViewers = Array.isArray(shareEntry?.analyticsViewers) ? shareEntry.analyticsViewers : [];
+            hrObj.ownership = {
+                ...(hrObj.ownership || {}),
+                interviewPanel: Array.isArray(shareEntry?.interviewPanel) ? shareEntry.interviewPanel : []
+            };
             hrObj.sharedAt = shareEntry?.sharedAt || hrObj.updatedAt || hrObj.createdAt;
             hrObj.originCompanyName = hrObj.companyId?.name || '';
             hrObj.originCompanySubdomain = hrObj.companyId?.subdomain || '';
@@ -652,6 +686,10 @@ exports.getHiringRequestById = async (req, res) => {
             hrObj.isShared = false;
             hrObj.sharedWithCount = Array.isArray(hrObj.sharedTenants) ? hrObj.sharedTenants.length : 0;
         }
+        hrObj.sharingSettings = {
+            segregateTenantData: Boolean(hrObj.sharingSettings?.segregateTenantData),
+            allowDuplicateCandidates: Boolean(hrObj.sharingSettings?.allowDuplicateCandidates)
+        };
 
         if (Array.isArray(hrObj.approvalChain)) {
             hrObj.approvalChain = hrObj.approvalChain.map(step => ({
@@ -1435,7 +1473,13 @@ const resolveTargetTenant = async (inputUrl) => {
 exports.shareHiringRequest = async (req, res) => {
     try {
         const { id } = req.params;
-        const { targetUrl, shareType = 'all', accessLevel = 'full_access' } = req.body;
+        const {
+            targetUrl,
+            shareType = 'all',
+            accessLevel = 'full_access',
+            segregateTenantData,
+            allowDuplicateCandidates
+        } = req.body;
 
         const allowedShareTypes = ['phase1', 'phase2', 'public_applications', 'all'];
         if (!allowedShareTypes.includes(shareType)) {
@@ -1480,6 +1524,17 @@ exports.shareHiringRequest = async (req, res) => {
             hiringRequest.sharedTenants = [];
         }
 
+        if (segregateTenantData !== undefined || allowDuplicateCandidates !== undefined) {
+            hiringRequest.sharingSettings = {
+                segregateTenantData: segregateTenantData !== undefined
+                    ? Boolean(segregateTenantData)
+                    : Boolean(hiringRequest.sharingSettings?.segregateTenantData),
+                allowDuplicateCandidates: allowDuplicateCandidates !== undefined
+                    ? Boolean(allowDuplicateCandidates)
+                    : Boolean(hiringRequest.sharingSettings?.allowDuplicateCandidates)
+            };
+        }
+
         const existingIndex = hiringRequest.sharedTenants.findIndex(
             st => String(st.companyId) === String(targetCompany._id)
         );
@@ -1522,7 +1577,7 @@ exports.shareHiringRequest = async (req, res) => {
             const io = req.app ? req.app.get('io') : null;
             const roleTitle = hiringRequest.roleDetails?.title || hiringRequest.roleDetails?.jobTitle || 'Untitled Position';
             const targetUsers = await User.find({
-                companyId: targetCompany._id,
+                companyId: targetCompanyId,
                 isActive: true,
                 isDeleted: { $ne: true }
             })
@@ -1577,14 +1632,18 @@ exports.shareHiringRequest = async (req, res) => {
         }
 
         const updatedShares = await HiringRequest.findById(id)
-            .select('sharedTenants')
+            .select('sharedTenants sharingSettings')
             .populate('sharedTenants.companyId', 'name subdomain email settings.logo')
             .populate('sharedTenants.sharedBy', 'firstName lastName email')
             .lean();
 
         res.json({
             message: `Requisition successfully shared with ${targetCompany.name} (${targetSubdomain})`,
-            sharedTenants: updatedShares?.sharedTenants || hiringRequest.sharedTenants
+            sharedTenants: updatedShares?.sharedTenants || hiringRequest.sharedTenants,
+            sharingSettings: {
+                segregateTenantData: Boolean(updatedShares?.sharingSettings?.segregateTenantData),
+                allowDuplicateCandidates: Boolean(updatedShares?.sharingSettings?.allowDuplicateCandidates)
+            }
         });
     } catch (error) {
         console.error('Error sharing hiring request:', error);
@@ -1603,7 +1662,7 @@ exports.getHiringRequestShares = async (req, res) => {
             _id: id,
             companyId: req.companyId
         })
-            .select('sharedTenants requestId roleDetails')
+            .select('sharedTenants sharingSettings requestId roleDetails')
             .populate('sharedTenants.companyId', 'name subdomain email settings.logo')
             .populate('sharedTenants.sharedBy', 'firstName lastName email')
             .lean();
@@ -1613,7 +1672,11 @@ exports.getHiringRequestShares = async (req, res) => {
         }
 
         res.json({
-            sharedTenants: hiringRequest.sharedTenants || []
+            sharedTenants: hiringRequest.sharedTenants || [],
+            sharingSettings: {
+                segregateTenantData: Boolean(hiringRequest.sharingSettings?.segregateTenantData),
+                allowDuplicateCandidates: Boolean(hiringRequest.sharingSettings?.allowDuplicateCandidates)
+            }
         });
     } catch (error) {
         console.error('Error fetching requisition shares:', error);
@@ -1662,7 +1725,7 @@ exports.removeHiringRequestShare = async (req, res) => {
 exports.updateHiringRequestShare = async (req, res) => {
     try {
         const { id, targetCompanyId } = req.params;
-        const { shareType, accessLevel } = req.body;
+        const { shareType, accessLevel, segregateTenantData, allowDuplicateCandidates } = req.body;
 
         const allowedShareTypes = ['phase1', 'phase2', 'public_applications', 'all'];
         if (shareType && !allowedShareTypes.includes(shareType)) {
@@ -1700,6 +1763,17 @@ exports.updateHiringRequestShare = async (req, res) => {
         shareItem.sharedAt = new Date();
         shareItem.sharedBy = req.user._id;
 
+        if (segregateTenantData !== undefined || allowDuplicateCandidates !== undefined) {
+            hiringRequest.sharingSettings = {
+                segregateTenantData: segregateTenantData !== undefined
+                    ? Boolean(segregateTenantData)
+                    : Boolean(hiringRequest.sharingSettings?.segregateTenantData),
+                allowDuplicateCandidates: allowDuplicateCandidates !== undefined
+                    ? Boolean(allowDuplicateCandidates)
+                    : Boolean(hiringRequest.sharingSettings?.allowDuplicateCandidates)
+            };
+        }
+
         await hiringRequest.save();
 
         // Notify target workspace admins / TA managers about the incoming shared requisition request
@@ -1707,7 +1781,7 @@ exports.updateHiringRequestShare = async (req, res) => {
             const io = req.app ? req.app.get('io') : null;
             const roleTitle = hiringRequest.roleDetails?.title || hiringRequest.roleDetails?.jobTitle || 'Untitled Position';
             const targetUsers = await User.find({
-                companyId: targetCompany._id,
+                companyId: targetCompanyId,
                 isActive: true,
                 isDeleted: { $ne: true }
             })
@@ -1762,18 +1836,61 @@ exports.updateHiringRequestShare = async (req, res) => {
         }
 
         const updatedShares = await HiringRequest.findById(id)
-            .select('sharedTenants')
+            .select('sharedTenants sharingSettings')
             .populate('sharedTenants.companyId', 'name subdomain email settings.logo')
             .populate('sharedTenants.sharedBy', 'firstName lastName email')
             .lean();
 
         res.json({
             message: 'Share settings updated successfully',
-            sharedTenants: updatedShares?.sharedTenants || hiringRequest.sharedTenants
+            sharedTenants: updatedShares?.sharedTenants || hiringRequest.sharedTenants,
+            sharingSettings: {
+                segregateTenantData: Boolean(updatedShares?.sharingSettings?.segregateTenantData),
+                allowDuplicateCandidates: Boolean(updatedShares?.sharingSettings?.allowDuplicateCandidates)
+            }
         });
     } catch (error) {
         console.error('Error updating requisition share:', error);
         res.status(500).json({ message: 'Failed to update share scope', error: error.message });
+    }
+};
+
+/**
+ * Update requisition-wide sharing policy (data segregation & duplicate policy)
+ * PUT /ta/hiring-request/:id/sharing-settings
+ */
+exports.updateHiringRequestSharingSettings = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { segregateTenantData, allowDuplicateCandidates } = req.body || {};
+
+        const hiringRequest = await HiringRequest.findOne({
+            _id: id,
+            companyId: req.companyId
+        });
+
+        if (!hiringRequest) {
+            return res.status(404).json({ message: 'Hiring request not found or not owned by your workspace' });
+        }
+
+        hiringRequest.sharingSettings = {
+            segregateTenantData: segregateTenantData !== undefined
+                ? Boolean(segregateTenantData)
+                : Boolean(hiringRequest.sharingSettings?.segregateTenantData),
+            allowDuplicateCandidates: allowDuplicateCandidates !== undefined
+                ? Boolean(allowDuplicateCandidates)
+                : Boolean(hiringRequest.sharingSettings?.allowDuplicateCandidates)
+        };
+
+        await hiringRequest.save();
+
+        return res.json({
+            message: 'Requisition sharing policy updated',
+            sharingSettings: hiringRequest.sharingSettings
+        });
+    } catch (error) {
+        console.error('Error updating sharing settings:', error);
+        return res.status(500).json({ message: 'Failed to update sharing settings', error: error.message });
     }
 };
 
@@ -1903,6 +2020,7 @@ exports.respondToSharedRequest = async (req, res) => {
             shareItem.status = 'Accepted';
             shareItem.assignedClient = resolvedClientName;
             shareItem.assignedClientId = resolvedClientId;
+            shareItem.assignedUsers = await getClientAssignedUserIds(req.companyId, resolvedClientName);
             shareItem.respondedBy = req.user._id;
             shareItem.respondedAt = new Date();
 

@@ -4,9 +4,10 @@ const User = require('../../../user/user.model');
 const mongoose = require('mongoose');
 const {
     TA_CAPABILITIES,
+    CROSS_TENANT_DUPLICATE_MESSAGE,
     buildAccessibleCandidateQuery,
     canAccessHiringRequestForCapability,
-    findDuplicateCandidateInCompany,
+    findDuplicateCandidateForRequisition,
     isCandidateOwnedByUser,
     canOverrideDuplicateCandidateOwnership,
     buildDuplicateCandidateMessage,
@@ -22,9 +23,28 @@ exports.checkDuplicateCandidate = async (req, res) => {
             return res.status(400).json({ message: 'Invalid Hiring Request ID format' });
         }
 
-        const hiringRequest = await HiringRequest.findOne({ _id: hiringRequestId, companyId: req.companyId });
+        const hiringRequest = await HiringRequest.findOne({
+            _id: hiringRequestId,
+            $or: [
+                { companyId: req.companyId },
+                { 'sharedTenants.companyId': req.companyId }
+            ]
+        });
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found' });
+        }
+
+        const isOwner = String(hiringRequest.companyId) === String(req.companyId);
+        if (!isOwner) {
+            const shareEntry = (hiringRequest.sharedTenants || []).find(
+                st => String(st.companyId) === String(req.companyId)
+            );
+            if (!shareEntry || ['Pending', 'Rejected'].includes(shareEntry.status)) {
+                return res.status(403).json({ message: 'Shared requisition access is not active.' });
+            }
+            if (shareEntry.accessLevel === 'view_only') {
+                return res.status(403).json({ message: 'This shared requisition is configured as View Only.' });
+            }
         }
 
         const canManageHiringRequest = await canAccessHiringRequestForCapability(
@@ -38,12 +58,23 @@ exports.checkDuplicateCandidate = async (req, res) => {
             return res.status(403).json({ message: 'Forbidden: You do not have permission to add candidates to this requisition' });
         }
 
-        const duplicateCandidate = await findDuplicateCandidateInCompany({
-            companyId: req.companyId,
-            hiringRequestId,
+        const { candidate: duplicateCandidate, isSameTenant } = await findDuplicateCandidateForRequisition({
+            hiringRequest,
+            submitterCompanyId: req.companyId,
             email,
             mobile
         });
+
+        if (duplicateCandidate && !isSameTenant) {
+            return res.status(200).json({
+                exists: true,
+                canAutoUpdate: false,
+                ownedByCurrentUser: false,
+                isCrossTenantDuplicate: true,
+                uploadedByName: '',
+                message: CROSS_TENANT_DUPLICATE_MESSAGE
+            });
+        }
 
         const ownedByCurrentUser = duplicateCandidate
             ? isCandidateOwnedByUser(duplicateCandidate, req.user?._id)
@@ -57,6 +88,7 @@ exports.checkDuplicateCandidate = async (req, res) => {
             exists: Boolean(duplicateCandidate),
             canAutoUpdate,
             ownedByCurrentUser,
+            isCrossTenantDuplicate: false,
             uploadedByName: getUserDisplayName(duplicateCandidate?.uploadedBy),
             message: duplicateCandidate
                 ? buildDuplicateCandidateMessage(duplicateCandidate, req.user?._id, canAutoUpdate)

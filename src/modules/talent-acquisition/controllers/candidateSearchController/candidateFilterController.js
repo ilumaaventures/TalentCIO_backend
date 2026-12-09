@@ -24,8 +24,84 @@ const {
     getLegacyRoundsForPhase,
     hasLegacyPhase2InterviewActivity,
     getLegacyAverageRatingForPhase,
-    canAccessHiringRequest
+    canAccessHiringRequest,
+    buildTenantSegregationFilter,
+    getCandidateSubmitterCompanyId,
+    buildRequisitionDuplicateAnalysis
 } = require('../../utils/candidateAccess');
+
+const resolveAccessibleHiringRequestContext = async (hiringRequestId, companyId, user) => {
+    const hiringRequest = await HiringRequest.findOne({
+        _id: hiringRequestId,
+        $or: [
+            { companyId },
+            {
+                sharedTenants: {
+                    $elemMatch: {
+                        companyId,
+                        status: { $nin: ['Pending', 'Rejected'] }
+                    }
+                }
+            }
+        ]
+    }).lean();
+
+    if (!hiringRequest) {
+        return { errorStatus: 404, errorMessage: 'Hiring request not found' };
+    }
+
+    const hasAccess = await canAccessHiringRequest(hiringRequest, companyId, user, { action: 'view' });
+    if (!hasAccess) {
+        return { errorStatus: 403, errorMessage: 'Forbidden: You do not have permission to view this request' };
+    }
+
+    const isOwner = String(hiringRequest.companyId) === String(companyId);
+    let shareType = 'all';
+    if (!isOwner) {
+        const shareEntry = (hiringRequest.sharedTenants || []).find(
+            (st) => String(st.companyId) === String(companyId) && !['Pending', 'Rejected'].includes(st.status)
+        );
+        if (!shareEntry) {
+            return { errorStatus: 403, errorMessage: 'Forbidden: Shared requisition access is not active' };
+        }
+        shareType = shareEntry.shareType || 'all';
+    }
+
+    const candidateQuery = isOwner
+        ? await buildAccessibleCandidateQuery(
+            companyId,
+            user,
+            { hiringRequestId },
+            { capability: TA_CAPABILITIES.VIEW }
+        )
+        : (() => {
+            const segregationFilter = buildTenantSegregationFilter(hiringRequest, companyId);
+            return {
+                hiringRequestId,
+                companyId: hiringRequest.companyId,
+                isDeleted: { $ne: true },
+                ...(segregationFilter || {})
+            };
+        })();
+
+    return { hiringRequest, isOwner, shareType, candidateQuery };
+};
+
+const filterBySharedScope = (candidates = [], isOwner = true, shareType = 'all') => {
+    if (isOwner || !shareType || shareType === 'all') {
+        return candidates;
+    }
+    if (shareType === 'phase1') {
+        return candidates.filter((c) => !isProfileSharedCandidate(c));
+    }
+    if (shareType === 'phase2') {
+        return candidates.filter(isProfileSharedCandidate);
+    }
+    if (shareType === 'public_applications') {
+        return candidates.filter((c) => Boolean(c.publicApplicationId || c.isPublicApplication || c.source === 'Public Application'));
+    }
+    return candidates;
+};
 
 exports.getCandidateCardFilters = async (req, res) => {
     try {
@@ -43,39 +119,50 @@ exports.getCandidateCardFilters = async (req, res) => {
             filterPulledBy,
             filterUploadedBy,
             filterUploadType = 'All',
-            filterTransferred = 'All'
+            filterTransferred = 'All',
+            filterSubmittedByTenant = 'All',
+            filterDuplicatesOnly = 'false'
         } = req.query;
 
         if (!mongoose.Types.ObjectId.isValid(hiringRequestId)) {
             return res.status(400).json({ message: 'Invalid Hiring Request ID format' });
         }
 
-        const hiringRequest = await HiringRequest.findOne({ _id: hiringRequestId, companyId: req.companyId }).lean();
-        if (!hiringRequest) {
-            return res.status(404).json({ message: 'Hiring request not found' });
+        const {
+            hiringRequest,
+            isOwner,
+            shareType,
+            candidateQuery,
+            errorStatus,
+            errorMessage
+        } = await resolveAccessibleHiringRequestContext(hiringRequestId, req.companyId, req.user);
+
+        if (errorStatus) {
+            return res.status(errorStatus).json({ message: errorMessage });
         }
-
-        const hasHiringRequestAccess = await canAccessHiringRequest(hiringRequest, req.companyId, req.user, { action: 'view' });
-
-        if (!hasHiringRequestAccess) {
-            return res.status(403).json({ message: 'Forbidden: You do not have permission to view this request' });
-        }
-
-        const candidateQuery = await buildAccessibleCandidateQuery(
-            req.companyId,
-            req.user,
-            { hiringRequestId },
-            { capability: TA_CAPABILITIES.VIEW }
-        );
 
         const effectiveStartDate = startDate || dateFrom;
         const effectiveEndDate = endDate || dateTo;
         applyDateRangeFilterToCandidateQuery(candidateQuery, dateField, effectiveStartDate, effectiveEndDate);
 
-        const candidates = await Candidate.find(candidateQuery)
-            .select('_id candidateName status decision profileShared uploadedAt interviewRounds profilePulledBy totalExperience relevantExperience preference isTransferred uploadedBy resumeUrl phase2Decision phase2InterviewStatus phase2InterviewerFeedback phase3Decision')
+        const rawCandidates = await Candidate.find(candidateQuery)
+            .select('_id candidateName email mobile companyId submittedByCompanyId status decision profileShared uploadedAt interviewRounds profilePulledBy totalExperience relevantExperience preference isTransferred uploadedBy resumeUrl phase2Decision phase2InterviewStatus phase2InterviewerFeedback phase3Decision publicApplicationId isPublicApplication source')
             .populate('uploadedBy', 'firstName lastName')
             .lean();
+        let candidates = filterBySharedScope(rawCandidates, isOwner, shareType);
+
+        if (isOwner) {
+            const normalizedTenantFilter = String(filterSubmittedByTenant || 'All').trim();
+            if (normalizedTenantFilter && normalizedTenantFilter !== 'All') {
+                candidates = candidates.filter(
+                    (c) => getCandidateSubmitterCompanyId(c, hiringRequest.companyId) === normalizedTenantFilter
+                );
+            }
+            if (parseBooleanQueryValue(filterDuplicatesOnly)) {
+                const dupAnalysis = buildRequisitionDuplicateAnalysis(rawCandidates);
+                candidates = candidates.filter((c) => dupAnalysis.duplicateMetaById.has(String(c._id)));
+            }
+        }
 
         const normalizedSearch = String(search || '').trim().toLowerCase();
         const normalizedPulledBy = parseStringArrayQuery(filterPulledBy);
@@ -270,33 +357,29 @@ exports.getCandidateInterviewDetails = async (req, res) => {
             return res.status(400).json({ message: 'Invalid Hiring Request ID format' });
         }
 
-        const hiringRequest = await HiringRequest.findOne({ _id: hiringRequestId, companyId: req.companyId }).lean();
-        if (!hiringRequest) {
-            return res.status(404).json({ message: 'Hiring request not found' });
-        }
+        const {
+            isOwner,
+            shareType,
+            candidateQuery,
+            errorStatus,
+            errorMessage
+        } = await resolveAccessibleHiringRequestContext(hiringRequestId, req.companyId, req.user);
 
-        const hasAccess = await canAccessHiringRequest(hiringRequest, req.companyId, req.user, { action: 'view' });
-        if (!hasAccess) {
-            return res.status(403).json({ message: 'Forbidden' });
+        if (errorStatus) {
+            return res.status(errorStatus).json({ message: errorMessage });
         }
-
-        const candidateQuery = await buildAccessibleCandidateQuery(
-            req.companyId,
-            req.user,
-            { hiringRequestId },
-            { capability: TA_CAPABILITIES.VIEW }
-        );
 
         const effectiveStartDate = startDate || dateFrom;
         const effectiveEndDate = endDate || dateTo;
         applyDateRangeFilterToCandidateQuery(candidateQuery, dateField, effectiveStartDate, effectiveEndDate);
 
-        const candidates = await Candidate.find(candidateQuery)
+        const rawCandidates = await Candidate.find(candidateQuery)
             .populate('uploadedBy', 'firstName lastName')
             .populate('interviewRounds.assignedTo', 'firstName lastName email')
             .populate('interviewRounds.evaluatedBy', 'firstName lastName')
             .sort({ uploadedAt: -1 })
             .lean();
+        const candidates = filterBySharedScope(rawCandidates, isOwner, shareType);
 
         const normalizedSearch = String(search || '').trim().toLowerCase();
         const normalizedPulledBy = parseStringArrayQuery(filterPulledBy);
@@ -427,38 +510,36 @@ exports.getCandidateRoundSummary = async (req, res) => {
             filterPulledBy,
             filterUploadedBy,
             filterUploadType = 'All',
-            filterTransferred = 'All'
+            filterTransferred = 'All',
+            filterSubmittedByTenant = 'All',
+            filterDuplicatesOnly = 'false'
         } = req.query;
 
         if (!mongoose.Types.ObjectId.isValid(hiringRequestId)) {
             return res.status(400).json({ message: 'Invalid Hiring Request ID format' });
         }
 
-        const hiringRequest = await HiringRequest.findOne({ _id: hiringRequestId, companyId: req.companyId }).lean();
-        if (!hiringRequest) {
-            return res.status(404).json({ message: 'Hiring request not found' });
-        }
+        const {
+            isOwner,
+            shareType,
+            candidateQuery,
+            errorStatus,
+            errorMessage
+        } = await resolveAccessibleHiringRequestContext(hiringRequestId, req.companyId, req.user);
 
-        const hasAccess = await canAccessHiringRequest(hiringRequest, req.companyId, req.user, { action: 'view' });
-        if (!hasAccess) {
-            return res.status(403).json({ message: 'Forbidden' });
+        if (errorStatus) {
+            return res.status(errorStatus).json({ message: errorMessage });
         }
-
-        const candidateQuery = await buildAccessibleCandidateQuery(
-            req.companyId,
-            req.user,
-            { hiringRequestId },
-            { capability: TA_CAPABILITIES.VIEW }
-        );
 
         const effectiveStartDate = startDate || dateFrom;
         const effectiveEndDate = endDate || dateTo;
         applyDateRangeFilterToCandidateQuery(candidateQuery, dateField, effectiveStartDate, effectiveEndDate);
 
-        const candidates = await Candidate.find(candidateQuery)
-            .select('candidateName interviewRounds profileShared decision profilePulledBy uploadedBy resumeUrl isTransferred phase2Decision phase2InterviewStatus phase2InterviewerFeedback')
+        const rawCandidates = await Candidate.find(candidateQuery)
+            .select('candidateName interviewRounds profileShared decision profilePulledBy uploadedBy resumeUrl isTransferred phase2Decision phase2InterviewStatus phase2InterviewerFeedback publicApplicationId isPublicApplication source')
             .populate('uploadedBy', 'firstName lastName')
             .lean();
+        const candidates = filterBySharedScope(rawCandidates, isOwner, shareType);
 
         const normalizedSearch = String(search || '').trim().toLowerCase();
         const normalizedPulledBy = parseStringArrayQuery(filterPulledBy);

@@ -266,15 +266,74 @@ const escapeHtml = (content) => String(content || '')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
+const TRUSTED_HTML_PLACEHOLDERS = new Set([
+    'credentialsSection',
+    'requestedSectionsBlock',
+    'requestedDocumentsBlock',
+    'sharedFilesBlock',
+    'deadlineBlock',
+    'portalButton',
+    'documentListBlock',
+    'personalNote',
+    'JD'
+]);
+
+const formatPlainTextBodyAsHtml = (content = '') => {
+    const body = String(content || '');
+    if (!body.trim()) return '';
+
+    const paragraphs = body.split(/\r?\n\r?\n/);
+    const htmlParagraphs = paragraphs.map((block) => {
+        if (!block.trim()) {
+            return '<div style="height: 16px; line-height: 16px;">&nbsp;</div>';
+        }
+        const lines = block.split(/\r?\n/).map((line) => {
+            const escaped = escapeHtml(line);
+            return escaped.replace(/ {2,}/g, (match) => '&nbsp;'.repeat(match.length));
+        });
+        return `<p style="margin: 0 0 16px 0; line-height: 1.6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; color: #1e293b;">${lines.join('<br/>')}</p>`;
+    });
+
+    return `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #1e293b;">${htmlParagraphs.join('\n')}</div>`;
+};
+
 const formatTemplateBodyAsHtml = (content) => {
     const body = String(content || '');
     if (!body.trim()) return '';
     if (hasHtmlMarkup(body)) return body;
 
-    return `<div style="white-space: pre-wrap; font-family: Arial, sans-serif; line-height: 1.6;">${escapeHtml(body)}</div>`;
+    return formatPlainTextBodyAsHtml(body);
 };
 
-const renderTemplateBody = (template, data) => formatTemplateBodyAsHtml(resolveTemplate(template, data));
+const renderTemplateBody = (template, data = {}) => {
+    const normalizedTemplate = normalizeTemplatePlaceholders(template);
+    if (!normalizedTemplate.trim()) return '';
+
+    if (hasHtmlMarkup(normalizedTemplate)) {
+        return resolveTemplate(normalizedTemplate, data);
+    }
+
+    const htmlMarkers = [];
+    const templateWithMarkers = normalizedTemplate.replace(PLACEHOLDER_REGEX, (_, key) => {
+        const rawValue = data[key] ?? '';
+        if (TRUSTED_HTML_PLACEHOLDERS.has(key) && hasHtmlMarkup(rawValue)) {
+            const marker = `__TRUSTED_HTML_BLOCK_${htmlMarkers.length}__`;
+            htmlMarkers.push({ marker, html: String(rawValue) });
+            return marker;
+        }
+        return rawValue;
+    });
+
+    let renderedHtml = formatPlainTextBodyAsHtml(templateWithMarkers);
+    htmlMarkers.forEach(({ marker, html }) => {
+        renderedHtml = renderedHtml
+            .replace(new RegExp(`<p[^>]*>\\s*${marker}\\s*</p>`, 'g'), `<div style="margin: 12px 0;">${html}</div>`)
+            .split(marker)
+            .join(html);
+    });
+
+    return renderedHtml;
+};
 
 module.exports = {
     HTML_TAG_REGEX,

@@ -59,6 +59,12 @@ const candidateSchema = new mongoose.Schema({
         ref: 'Company',
         index: true
     },
+    submittedByCompanyId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Company',
+        index: true,
+        default: null
+    },
     applicantId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Applicant',
@@ -444,9 +450,10 @@ const candidateSchema = new mongoose.Schema({
     timestamps: true
 });
 
-// Only active candidates should participate in requisition-level duplicate enforcement.
+// Enforce uniqueness per submitting tenant within a requisition so cross-tenant
+// duplicate policy can be controlled at the requisition level.
 candidateSchema.index(
-    { hiringRequestId: 1, email: 1 },
+    { companyId: 1, hiringRequestId: 1, submittedByCompanyId: 1, email: 1 },
     {
         unique: true,
         partialFilterExpression: {
@@ -456,7 +463,7 @@ candidateSchema.index(
 );
 
 candidateSchema.index(
-    { hiringRequestId: 1, mobile: 1 },
+    { companyId: 1, hiringRequestId: 1, submittedByCompanyId: 1, mobile: 1 },
     {
         unique: true,
         partialFilterExpression: {
@@ -465,6 +472,8 @@ candidateSchema.index(
         }
     }
 );
+
+candidateSchema.index({ hiringRequestId: 1, submittedByCompanyId: 1, isDeleted: 1 });
 
 // Performance Indexes
 candidateSchema.index({ hiringRequestId: 1, status: 1 });

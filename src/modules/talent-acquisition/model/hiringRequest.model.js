@@ -77,6 +77,9 @@ const sharedTenantSchema = new mongoose.Schema({
     },
     assignedClient: { type: String, default: '', trim: true },
     assignedClientId: { type: mongoose.Schema.Types.ObjectId, ref: 'Client', default: null },
+    assignedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    analyticsViewers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    interviewPanel: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     respondedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     respondedAt: { type: Date, default: null },
     sharedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
@@ -300,6 +303,16 @@ const HiringRequestSchema = new mongoose.Schema({
     sharedTenants: {
         type: [sharedTenantSchema],
         default: []
+    },
+    sharingSettings: {
+        segregateTenantData: {
+            type: Boolean,
+            default: false
+        },
+        allowDuplicateCandidates: {
+            type: Boolean,
+            default: false
+        }
     },
     companyId: {
         type: mongoose.Schema.Types.ObjectId,

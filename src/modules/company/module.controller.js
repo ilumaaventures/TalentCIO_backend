@@ -1,6 +1,6 @@
 const Company = require('../company/company.model');
 const ActivityLog = require('../system/activityLog.model');
-const { ALL_COMPANY_MODULES, hasEnabledModule, normalizeEnabledModules } = require('../company/enabledModules');
+const { ALL_COMPANY_MODULES, hasEnabledModule, normalizeEnabledModules, filterPermissionsByEnabledModules } = require('../company/enabledModules');
 const { invalidateTenantCache } = require('../../common/middleware/tenantMiddleware');
 
 // GET /api/superadmin/companies/:id/modules
@@ -79,7 +79,16 @@ const updateModules = async (req, res) => {
             details: { previous, updated: enabledModules },
         });
 
-        res.json({ enabledModules: normalizeEnabledModules(company.enabledModules || []), message: 'Modules updated' });
+        const io = req.app?.get('io');
+        const normalizedUpdatedModules = normalizeEnabledModules(company.enabledModules || []);
+        if (io) {
+            io.emit('company:modules_updated', {
+                companyId: String(company._id),
+                enabledModules: normalizedUpdatedModules
+            });
+        }
+
+        res.json({ enabledModules: normalizedUpdatedModules, message: 'Modules updated' });
     } catch (err) {
         console.error('Update Modules Error:', err);
         res.status(500).json({ message: err.message });

@@ -25,6 +25,7 @@ const taController = {
     getHiringRequestShares: hiringRequestController.getHiringRequestShares,
     removeHiringRequestShare: hiringRequestController.removeHiringRequestShare,
     updateHiringRequestShare: hiringRequestController.updateHiringRequestShare,
+    updateHiringRequestSharingSettings: hiringRequestController.updateHiringRequestSharingSettings,
     getPendingSharedRequests: hiringRequestController.getPendingSharedRequests,
     respondToSharedRequest: hiringRequestController.respondToSharedRequest,
 
@@ -170,8 +171,18 @@ const requireTAAnalyticsAccess = async (req, res, next) => {
         }
 
         const hasAssignedAnalyticsAccess = await HiringRequestModel.exists({
-            companyId: req.companyId,
-            analyticsViewers: req.user._id
+            $or: [
+                { companyId: req.companyId, analyticsViewers: req.user._id },
+                {
+                    sharedTenants: {
+                        $elemMatch: {
+                            companyId: req.companyId,
+                            status: { $nin: ['Pending', 'Rejected'] },
+                            analyticsViewers: req.user._id
+                        }
+                    }
+                }
+            ]
         });
 
         if (hasAssignedAnalyticsAccess) {
@@ -206,6 +217,7 @@ router.post('/hiring-request/:id/share', protect, authorizeAny(['ta.requisition.
 router.get('/hiring-request/:id/shares', protect, taController.getHiringRequestShares);
 router.delete('/hiring-request/:id/share/:targetCompanyId', protect, authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.removeHiringRequestShare);
 router.put('/hiring-request/:id/share/:targetCompanyId', protect, authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.updateHiringRequestShare);
+router.put('/hiring-request/:id/sharing-settings', protect, authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.updateHiringRequestSharingSettings);
 router.get('/shared-requests/pending', protect, taController.getPendingSharedRequests);
 router.post('/hiring-request/:id/respond-share', protect, authorizeAny(['ta.requisition.create', 'ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage', 'ta.hiring_request.manage']), taController.respondToSharedRequest);
 router.get('/hiring-request/:id/previous-candidates', protect, taController.getPreviousCandidates);
@@ -452,12 +464,29 @@ router.post('/public-applications/:appId/transfer', protect, authorizeAny(['ta.c
             duplicateCandidateConditions.push({ mobile: String(app.mobile).trim() });
         }
 
+        const duplicateBaseQuery = {
+            companyId: req.companyId,
+            hiringRequestId: targetRequestId,
+            isDeleted: { $ne: true }
+        };
         const existing = duplicateCandidateConditions.length
-            ? await Candidate.findOne({
-                companyId: req.companyId,
-                hiringRequestId: targetRequestId,
-                $or: duplicateCandidateConditions
-            })
+            ? await Candidate.findOne(
+                targetRequest?.sharingSettings?.allowDuplicateCandidates
+                    ? {
+                        ...duplicateBaseQuery,
+                        $and: [
+                            { $or: duplicateCandidateConditions },
+                            {
+                                $or: [
+                                    { submittedByCompanyId: req.companyId },
+                                    { submittedByCompanyId: null },
+                                    { submittedByCompanyId: { $exists: false } }
+                                ]
+                            }
+                        ]
+                    }
+                    : { ...duplicateBaseQuery, $or: duplicateCandidateConditions }
+            )
             : null;
 
         if (existing) {
@@ -467,6 +496,7 @@ router.post('/public-applications/:appId/transfer', protect, authorizeAny(['ta.c
         const candidate = new Candidate({
             hiringRequestId: targetRequestId,
             companyId: req.companyId,
+            submittedByCompanyId: req.companyId,
             applicantId: app.applicantId || undefined,
             publicApplicationId: app._id,
             profileSnapshot: app.profileSnapshot || undefined,
@@ -684,12 +714,29 @@ router.post('/hiring-request/:id/public-applications/:appId/transfer', protect, 
             duplicateCandidateConditions.push({ mobile: String(app.mobile).trim() });
         }
 
+        const duplicateBaseQuery = {
+            companyId: req.companyId,
+            hiringRequestId: targetRequestId,
+            isDeleted: { $ne: true }
+        };
         const existing = duplicateCandidateConditions.length
-            ? await Candidate.findOne({
-                companyId: req.companyId,
-                hiringRequestId: targetRequestId,
-                $or: duplicateCandidateConditions
-            })
+            ? await Candidate.findOne(
+                targetRequest?.sharingSettings?.allowDuplicateCandidates
+                    ? {
+                        ...duplicateBaseQuery,
+                        $and: [
+                            { $or: duplicateCandidateConditions },
+                            {
+                                $or: [
+                                    { submittedByCompanyId: req.companyId },
+                                    { submittedByCompanyId: null },
+                                    { submittedByCompanyId: { $exists: false } }
+                                ]
+                            }
+                        ]
+                    }
+                    : { ...duplicateBaseQuery, $or: duplicateCandidateConditions }
+            )
             : null;
 
         if (existing) {
@@ -699,6 +746,7 @@ router.post('/hiring-request/:id/public-applications/:appId/transfer', protect, 
         const candidate = new Candidate({
             hiringRequestId: targetRequestId,
             companyId: req.companyId,
+            submittedByCompanyId: req.companyId,
             applicantId: app.applicantId || undefined,
             publicApplicationId: app._id,
             profileSnapshot: app.profileSnapshot || undefined,

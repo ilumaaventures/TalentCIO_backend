@@ -29,19 +29,47 @@ const buildAnalyticsHiringRequestQuery = async (companyId, user) => {
 
     if (hasAssignedTAAnalyticsAccess(user)) {
         const baseAccessQuery = {
-            companyId,
             $or: [
-                { createdBy: user?._id },
-                { 'ownership.hiringManager': user?._id },
-                { assignedUsers: user?._id },
-                { analyticsViewers: user?._id },
-                { 'ownership.interviewPanel': user?._id }
+                {
+                    companyId,
+                    $or: [
+                        { createdBy: user?._id },
+                        { 'ownership.hiringManager': user?._id },
+                        { assignedUsers: user?._id },
+                        { analyticsViewers: user?._id },
+                        { 'ownership.interviewPanel': user?._id }
+                    ]
+                },
+                {
+                    sharedTenants: {
+                        $elemMatch: {
+                            companyId,
+                            status: { $nin: ['Pending', 'Rejected'] },
+                            $or: [
+                                { assignedUsers: user?._id },
+                                { analyticsViewers: user?._id },
+                                { interviewPanel: user?._id }
+                            ]
+                        }
+                    }
+                }
             ]
         };
 
         const assignedClientNames = getAssignedClientNames(user);
         if (assignedClientNames.length > 0) {
-            baseAccessQuery.$or.push({ client: { $in: assignedClientNames } });
+            baseAccessQuery.$or.push(
+                { companyId, client: { $in: assignedClientNames } },
+                {
+                    sharedTenants: {
+                        $elemMatch: {
+                            companyId,
+                            status: { $nin: ['Pending', 'Rejected'] },
+                            assignedClient: { $in: assignedClientNames }
+                        }
+                    }
+                }
+            );
         }
 
         const abacConstraint = await buildTABacHiringRequestConstraint({
@@ -63,8 +91,18 @@ const buildAnalyticsHiringRequestQuery = async (companyId, user) => {
     }
 
     return {
-        companyId,
-        analyticsViewers: user?._id
+        $or: [
+            { companyId, analyticsViewers: user?._id },
+            {
+                sharedTenants: {
+                    $elemMatch: {
+                        companyId,
+                        status: { $nin: ['Pending', 'Rejected'] },
+                        analyticsViewers: user?._id
+                    }
+                }
+            }
+        ]
     };
 };
 

@@ -20,6 +20,7 @@ const {
 } = require('./phaseTemplateUtils');
 
 const DUPLICATE_CANDIDATE_MESSAGE = 'A candidate with this email or mobile number already exists for this hiring request.';
+const CROSS_TENANT_DUPLICATE_MESSAGE = 'This candidate already exists in this requisition.';
 const DEFAULT_LEGACY_CANDIDATE_STATUS = 'Total Sourced';
 
 const APPLICANT_REVIEW_SELECT = [
@@ -313,6 +314,201 @@ const hasMeaningfulOfferValue = (val) => {
     return str !== '' && str !== '0' && str.toLowerCase() !== 'null' && str.toLowerCase() !== 'undefined';
 };
 
+const buildSameTenantSubmitterClause = (hiringRequest, submitterCompanyId) => {
+    const ownerCompanyId = String(hiringRequest?.companyId?._id || hiringRequest?.companyId || '');
+    const targetCompanyId = String(submitterCompanyId?._id || submitterCompanyId || '');
+    if (!targetCompanyId) return null;
+
+    if (ownerCompanyId && targetCompanyId === ownerCompanyId) {
+        return {
+            $or: [
+                { submittedByCompanyId: submitterCompanyId },
+                { submittedByCompanyId: null },
+                { submittedByCompanyId: { $exists: false } }
+            ]
+        };
+    }
+
+    return { submittedByCompanyId: submitterCompanyId };
+};
+
+const buildTenantSegregationFilter = (hiringRequest, companyId) => {
+    if (!hiringRequest || !companyId) return null;
+
+    const ownerCompanyId = String(hiringRequest.companyId?._id || hiringRequest.companyId || '');
+    const viewerCompanyId = String(companyId?._id || companyId || '');
+    if (!viewerCompanyId || viewerCompanyId === ownerCompanyId) {
+        return null;
+    }
+
+    if (!hiringRequest?.sharingSettings?.segregateTenantData) {
+        return null;
+    }
+
+    const shareEntry = (hiringRequest.sharedTenants || []).find(
+        (st) => String(st.companyId?._id || st.companyId) === viewerCompanyId
+    );
+    if (shareEntry?.shareType === 'public_applications') {
+        return {
+            $or: [
+                { submittedByCompanyId: companyId },
+                { publicApplicationId: { $ne: null } },
+                { isPublicApplication: true },
+                { source: 'Public Application' }
+            ]
+        };
+    }
+
+    return { submittedByCompanyId: companyId };
+};
+
+const findDuplicateCandidateForRequisition = async ({
+    hiringRequest,
+    submitterCompanyId,
+    email,
+    mobile,
+    excludeCandidateId
+}) => {
+    const conditions = [];
+    if (email && String(email).trim()) {
+        conditions.push({ email: String(email).trim().toLowerCase() });
+    }
+    if (mobile && String(mobile).trim()) {
+        conditions.push({ mobile: String(mobile).trim() });
+    }
+    if (!conditions.length || !hiringRequest?._id) {
+        return { candidate: null, isSameTenant: false };
+    }
+
+    const baseQuery = {
+        hiringRequestId: hiringRequest._id,
+        companyId: hiringRequest.companyId,
+        isDeleted: { $ne: true },
+        $or: conditions
+    };
+    if (excludeCandidateId) {
+        baseQuery._id = { $ne: excludeCandidateId };
+    }
+
+    const sameTenantClause = buildSameTenantSubmitterClause(hiringRequest, submitterCompanyId);
+    if (sameTenantClause) {
+        const sameTenantQuery = sameTenantClause.$or
+            ? { $and: [baseQuery, sameTenantClause] }
+            : { ...baseQuery, ...sameTenantClause };
+
+        const ownCandidate = await Candidate.findOne(sameTenantQuery)
+            .populate('uploadedBy', 'firstName lastName email');
+        if (ownCandidate) {
+            return { candidate: ownCandidate, isSameTenant: true };
+        }
+    }
+
+    if (hiringRequest?.sharingSettings?.allowDuplicateCandidates) {
+        return { candidate: null, isSameTenant: false };
+    }
+
+    const anyTenantCandidate = await Candidate.findOne(baseQuery)
+        .populate('uploadedBy', 'firstName lastName email');
+    if (anyTenantCandidate) {
+        const candSubmitter = String(
+            anyTenantCandidate.submittedByCompanyId?._id
+            || anyTenantCandidate.submittedByCompanyId
+            || anyTenantCandidate.companyId
+            || ''
+        );
+        return {
+            candidate: anyTenantCandidate,
+            isSameTenant: candSubmitter === String(submitterCompanyId || '')
+        };
+    }
+
+    return { candidate: null, isSameTenant: false };
+};
+
+const getCandidateSubmitterCompanyId = (candidate, fallbackCompanyId = null) => (
+    String(
+        candidate?.submittedByCompanyId?._id
+        || candidate?.submittedByCompanyId
+        || candidate?.companyId?._id
+        || candidate?.companyId
+        || fallbackCompanyId
+        || ''
+    )
+);
+
+const buildRequisitionDuplicateAnalysis = (candidates = []) => {
+    const emailBuckets = new Map();
+    const mobileBuckets = new Map();
+
+    candidates.forEach((cand) => {
+        const id = String(cand?._id || '');
+        if (!id) return;
+        const normEmail = String(cand?.email || '').trim().toLowerCase();
+        const normMobile = String(cand?.mobile || '').trim();
+        if (normEmail) {
+            if (!emailBuckets.has(normEmail)) emailBuckets.set(normEmail, []);
+            emailBuckets.get(normEmail).push(id);
+        }
+        if (normMobile) {
+            if (!mobileBuckets.has(normMobile)) mobileBuckets.set(normMobile, []);
+            mobileBuckets.get(normMobile).push(id);
+        }
+    });
+
+    const parent = new Map();
+    const find = (x) => {
+        if (!parent.has(x)) parent.set(x, x);
+        if (parent.get(x) !== x) parent.set(x, find(parent.get(x)));
+        return parent.get(x);
+    };
+    const union = (a, b) => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent.set(rb, ra);
+    };
+
+    const linkBucket = (ids) => {
+        if (ids.length <= 1) return;
+        for (let i = 1; i < ids.length; i++) {
+            union(ids[0], ids[i]);
+        }
+    };
+
+    emailBuckets.forEach(linkBucket);
+    mobileBuckets.forEach(linkBucket);
+
+    const groupsByRoot = new Map();
+    candidates.forEach((cand) => {
+        const id = String(cand?._id || '');
+        if (!id) return;
+        const root = find(id);
+        if (!groupsByRoot.has(root)) groupsByRoot.set(root, []);
+        groupsByRoot.get(root).push(cand);
+    });
+
+    const duplicateMetaById = new Map();
+    let duplicateGroupCount = 0;
+
+    groupsByRoot.forEach((groupMembers, root) => {
+        if (groupMembers.length <= 1) return;
+        duplicateGroupCount += 1;
+        groupMembers.forEach((member) => {
+            const id = String(member._id);
+            duplicateMetaById.set(id, {
+                isDuplicateEntry: true,
+                duplicateGroupKey: root,
+                duplicateGroupSize: groupMembers.length
+            });
+        });
+    });
+
+    return {
+        duplicateMetaById,
+        duplicateCandidateCount: duplicateMetaById.size,
+        duplicateGroupCount
+    };
+};
+
 const findDuplicateCandidateInCompany = async ({ companyId, hiringRequestId, email, mobile, excludeCandidateId }) => {
     const conditions = [];
     if (email && String(email).trim()) {
@@ -526,13 +722,14 @@ const getCandidateHiringRequestForAccess = async (candidate, companyId) => {
     const reqId = candidate.hiringRequestId?._id || candidate.hiringRequestId;
     if (!reqId) return null;
     return HiringRequest.findOne({ _id: reqId, $or: [{ companyId }, { 'sharedTenants.companyId': companyId }] })
-        .select('createdBy ownership assignedUsers analyticsViewers client clientConfidential hiringDetails sharedTenants companyId')
+        .select('createdBy ownership assignedUsers analyticsViewers client clientConfidential hiringDetails sharedTenants sharingSettings companyId')
         .lean();
 };
 
 module.exports = {
     TA_CAPABILITIES,
     DUPLICATE_CANDIDATE_MESSAGE,
+    CROSS_TENANT_DUPLICATE_MESSAGE,
     DEFAULT_LEGACY_CANDIDATE_STATUS,
     APPLICANT_REVIEW_SELECT,
     buildAccessibleCandidateQuery,
@@ -556,6 +753,10 @@ module.exports = {
     normalizeSkillList,
     normalizePhase2InterviewStatus,
     hasMeaningfulOfferValue,
+    buildTenantSegregationFilter,
+    findDuplicateCandidateForRequisition,
+    getCandidateSubmitterCompanyId,
+    buildRequisitionDuplicateAnalysis,
     findDuplicateCandidateInCompany,
     isCandidateOwnedByUser,
     canOverrideDuplicateCandidateOwnership,
