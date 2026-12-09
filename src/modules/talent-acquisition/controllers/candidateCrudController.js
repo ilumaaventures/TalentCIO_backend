@@ -1,5 +1,6 @@
 const Candidate = require('../model/candidate.model');
 const { HiringRequest } = require('../model/hiringRequest.model');
+const Company = require('../../company/company.model');
 const OnboardingEmployee = require('../../onboarding/model/onboardingEmployee.model');
 const mongoose = require('mongoose');
 const { isDynamicHiringRequest } = require('../utils/phaseTemplateUtils');
@@ -12,6 +13,7 @@ const {
 } = require('../utils/candidateAccess');
 const {
     DUPLICATE_CANDIDATE_MESSAGE,
+    CROSS_TENANT_DUPLICATE_MESSAGE,
     normalizeSkillList,
     normalizePhase2InterviewStatus,
     hasMeaningfulOfferValue,
@@ -35,7 +37,11 @@ const {
     buildLegacyCandidateListResponse,
     APPLICANT_REVIEW_SELECT,
     getCandidateHiringRequestForAccess,
-    canViewCandidateDetailsPage
+    canViewCandidateDetailsPage,
+    buildTenantSegregationFilter,
+    findDuplicateCandidateForRequisition,
+    getCandidateSubmitterCompanyId,
+    buildRequisitionDuplicateAnalysis
 } = require('../utils/candidateAccess');
 const { handleCandidateShortlist, sendAutoScheduleNotifications } = require('./candidateDecisionController');
 
@@ -135,30 +141,27 @@ const createCandidate = async (req, res) => {
         const targetCompanyId = hiringRequest.companyId;
 
         let candidate = null;
+        let isSameTenantDuplicate = true;
         if (req.body._id && mongoose.Types.ObjectId.isValid(req.body._id)) {
             candidate = await Candidate.findOne({
                 _id: req.body._id,
                 hiringRequestId,
                 companyId: targetCompanyId
             }).populate('uploadedBy', 'firstName lastName email');
+            if (candidate) {
+                isSameTenantDuplicate = getCandidateSubmitterCompanyId(candidate, targetCompanyId) === String(req.companyId);
+            }
         }
 
         if (!candidate) {
-            const orConditions = [];
-            if (email && typeof email === 'string') {
-                orConditions.push({ email: email.toLowerCase().trim() });
-            }
-            if (mobile && typeof mobile === 'string') {
-                orConditions.push({ mobile: mobile.trim() });
-            }
-
-            if (orConditions.length > 0) {
-                candidate = await Candidate.findOne({
-                    hiringRequestId,
-                    $or: orConditions,
-                    companyId: targetCompanyId
-                }).populate('uploadedBy', 'firstName lastName email');
-            }
+            const dupResult = await findDuplicateCandidateForRequisition({
+                hiringRequest,
+                submitterCompanyId: req.companyId,
+                email,
+                mobile
+            });
+            candidate = dupResult.candidate;
+            isSameTenantDuplicate = dupResult.isSameTenant;
         }
 
         const { isCandidateRoundAssignee } = require('../utils/taAccess');
@@ -175,6 +178,16 @@ const createCandidate = async (req, res) => {
             : toLegacySafeStatus(hasMeaningfulStatus(status) ? status : DEFAULT_LEGACY_CANDIDATE_STATUS);
 
         if (candidate) {
+            if (!isSameTenantDuplicate) {
+                return res.status(409).json({
+                    message: CROSS_TENANT_DUPLICATE_MESSAGE,
+                    ownedByCurrentUser: false,
+                    canAutoUpdate: false,
+                    isCrossTenantDuplicate: true,
+                    uploadedByName: ''
+                });
+            }
+
             const ownedByCurrentUser = isCandidateOwnedByUser(candidate, req.user?._id);
             const hasDuplicateOverrideAccess = canOverrideDuplicateCandidateOwnership(req.user);
             const canAutoUpdateExistingCandidate = allowOwnedDuplicateUpdate && (ownedByCurrentUser || hasDuplicateOverrideAccess || isInterviewerForCandidate);
@@ -349,6 +362,7 @@ const createCandidate = async (req, res) => {
 
         candidate = new Candidate({
             companyId: targetCompanyId,
+            submittedByCompanyId: req.companyId,
             hiringRequestId,
             uploadedBy: req.user._id,
             resumeUrl,
@@ -485,9 +499,12 @@ const getCandidatesByHiringRequest = async (req, res) => {
 
         let candidateQuery;
         if (!isOwner) {
+            const segregationFilter = buildTenantSegregationFilter(hiringRequest, req.companyId);
             candidateQuery = {
                 hiringRequestId,
-                isDeleted: { $ne: true }
+                companyId: hiringRequest.companyId,
+                isDeleted: { $ne: true },
+                ...(segregationFilter || {})
             };
         } else {
             candidateQuery = await buildAccessibleCandidateQuery(
@@ -504,6 +521,7 @@ const getCandidatesByHiringRequest = async (req, res) => {
 
         const candidates = await Candidate.find(candidateQuery)
             .populate('uploadedBy', 'firstName lastName email')
+            .populate('submittedByCompanyId', 'name subdomain')
             .populate('hiringRequestId', 'requestId roleDetails')
             .populate('applicantId', APPLICANT_REVIEW_SELECT)
             .populate('interviewRounds.assignedTo', 'firstName lastName email')
@@ -511,12 +529,90 @@ const getCandidatesByHiringRequest = async (req, res) => {
             .sort({ uploadedAt: -1 })
             .lean();
 
+        let ownerCompanyDoc = null;
+        if (isOwner) {
+            ownerCompanyDoc = await Company.findById(hiringRequest.companyId).select('name subdomain').lean();
+        }
+        const duplicateAnalysis = isOwner ? buildRequisitionDuplicateAnalysis(candidates) : null;
+
         const enrichedCandidates = await enrichCandidatesWithPublicProfiles(candidates, req.companyId);
-        let serializedCandidates = enrichedCandidates.map((candidate) => serializeCandidateForViewer({
-            candidate,
-            user: req.user,
-            hiringRequest
-        }));
+        let serializedCandidates = enrichedCandidates.map((candidate) => {
+            const serialized = serializeCandidateForViewer({
+                candidate,
+                user: req.user,
+                hiringRequest
+            });
+
+            if (isOwner) {
+                const submitterId = getCandidateSubmitterCompanyId(candidate, hiringRequest.companyId);
+                const isOwnSubmission = submitterId === String(hiringRequest.companyId);
+                const sharedTenantMatch = (hiringRequest.sharedTenants || []).find(
+                    (st) => String(st.companyId?._id || st.companyId) === submitterId
+                );
+                const submitterName = candidate?.submittedByCompanyId?.name
+                    || (isOwnSubmission ? (ownerCompanyDoc?.name || 'Owner Workspace') : (sharedTenantMatch?.tenantName || sharedTenantMatch?.tenantSubdomain || 'Partner Workspace'));
+                const submitterSubdomain = candidate?.submittedByCompanyId?.subdomain
+                    || (isOwnSubmission ? (ownerCompanyDoc?.subdomain || '') : (sharedTenantMatch?.tenantSubdomain || ''));
+                const dupMeta = duplicateAnalysis?.duplicateMetaById?.get(String(candidate._id));
+
+                serialized.submittedByCompanyId = submitterId;
+                serialized.submittedByTenant = {
+                    companyId: submitterId,
+                    name: submitterName,
+                    subdomain: submitterSubdomain,
+                    isOwner: isOwnSubmission
+                };
+                serialized.isDuplicateEntry = Boolean(dupMeta?.isDuplicateEntry);
+                serialized.duplicateGroupKey = dupMeta?.duplicateGroupKey || null;
+                serialized.duplicateGroupSize = dupMeta?.duplicateGroupSize || 1;
+            }
+
+            return serialized;
+        });
+
+        let tenantSummary = [];
+        if (isOwner) {
+            const tenantCounts = new Map();
+            const ownerIdStr = String(hiringRequest.companyId);
+            tenantCounts.set(ownerIdStr, {
+                companyId: ownerIdStr,
+                name: ownerCompanyDoc?.name || 'Owner Workspace',
+                subdomain: ownerCompanyDoc?.subdomain || '',
+                isOwner: true,
+                totalCandidates: 0
+            });
+
+            (hiringRequest.sharedTenants || []).forEach((st) => {
+                const stId = String(st.companyId?._id || st.companyId || '');
+                if (!stId) return;
+                if (!tenantCounts.has(stId)) {
+                    tenantCounts.set(stId, {
+                        companyId: stId,
+                        name: st.tenantName || st.tenantSubdomain || 'Partner Workspace',
+                        subdomain: st.tenantSubdomain || '',
+                        isOwner: false,
+                        status: st.status || 'Pending',
+                        totalCandidates: 0
+                    });
+                }
+            });
+
+            serializedCandidates.forEach((cand) => {
+                const sId = cand.submittedByCompanyId || ownerIdStr;
+                if (!tenantCounts.has(sId)) {
+                    tenantCounts.set(sId, {
+                        companyId: sId,
+                        name: cand.submittedByTenant?.name || 'Partner Workspace',
+                        subdomain: cand.submittedByTenant?.subdomain || '',
+                        isOwner: sId === ownerIdStr,
+                        totalCandidates: 0
+                    });
+                }
+                tenantCounts.get(sId).totalCandidates += 1;
+            });
+
+            tenantSummary = Array.from(tenantCounts.values());
+        }
 
         const targetPhase = Number(req.query.activePhase) || 1;
 
@@ -698,6 +794,31 @@ const getCandidatesByHiringRequest = async (req, res) => {
             serializedCandidates = serializedCandidates.filter(c => String(c.candidateName || '').toLowerCase().includes(search));
         }
 
+        const filterSubmittedByTenant = String(req.query.filterSubmittedByTenant || 'All').trim();
+        if (isOwner && filterSubmittedByTenant && filterSubmittedByTenant !== 'All') {
+            serializedCandidates = serializedCandidates.filter(
+                (c) => String(c.submittedByCompanyId || hiringRequest.companyId) === filterSubmittedByTenant
+            );
+        }
+
+        const filterDuplicatesOnly = parseBooleanQueryValue(req.query.filterDuplicatesOnly);
+        if (isOwner && filterDuplicatesOnly) {
+            serializedCandidates = serializedCandidates
+                .filter((c) => Boolean(c.isDuplicateEntry))
+                .sort((a, b) => {
+                    const groupCmp = String(a.duplicateGroupKey || '').localeCompare(String(b.duplicateGroupKey || ''));
+                    if (groupCmp !== 0) return groupCmp;
+                    return new Date(a.uploadedAt || 0).getTime() - new Date(b.uploadedAt || 0).getTime();
+                });
+        }
+
+        const duplicateSummary = isOwner ? {
+            duplicateCandidateCount: duplicateAnalysis?.duplicateCandidateCount || 0,
+            duplicateGroupCount: duplicateAnalysis?.duplicateGroupCount || 0,
+            allowDuplicateCandidates: Boolean(hiringRequest?.sharingSettings?.allowDuplicateCandidates),
+            segregateTenantData: Boolean(hiringRequest?.sharingSettings?.segregateTenantData)
+        } : null;
+
         if (parseBooleanQueryValue(paginate)) {
             const paginatedResponse = buildLegacyCandidateListResponse({
                 candidates: serializedCandidates,
@@ -716,18 +837,26 @@ const getCandidatesByHiringRequest = async (req, res) => {
                     filterTransferred: req.query.filterTransferred,
                     filterProfileShared: parseBooleanQueryValue(req.query.filterProfileShared),
                     filterInterviewRound: req.query.filterInterviewRound || req.query.interviewRound,
-                    filterDynamicStage: req.query.filterDynamicStage
+                    filterDynamicStage: req.query.filterDynamicStage,
+                    filterSubmittedByTenant: req.query.filterSubmittedByTenant,
+                    filterDuplicatesOnly
                 },
                 page,
                 limit
             });
+
+            if (isOwner) {
+                paginatedResponse.tenantSummary = tenantSummary;
+                paginatedResponse.duplicateSummary = duplicateSummary;
+            }
 
             return res.status(200).json(paginatedResponse);
         }
 
         res.status(200).json({
             count: serializedCandidates.length,
-            candidates: serializedCandidates
+            candidates: serializedCandidates,
+            ...(isOwner ? { tenantSummary, duplicateSummary } : {})
         });
 
     } catch (error) {
@@ -769,14 +898,24 @@ const getShortlistedCandidates = async (req, res) => {
         const isOwner = String(hiringRequest.companyId) === String(req.companyId);
         let query;
         if (!isOwner) {
-            query = {
-                hiringRequestId,
-                isDeleted: { $ne: true },
-                $or: [
-                    { profileShared: true },
-                    { profileShared: { $exists: false }, decision: 'Shortlisted' }
-                ]
-            };
+            const segregationFilter = buildTenantSegregationFilter(hiringRequest, req.companyId);
+            const sharedVisibilityOr = [
+                { profileShared: true },
+                { profileShared: { $exists: false }, decision: 'Shortlisted' }
+            ];
+            query = segregationFilter
+                ? {
+                    hiringRequestId,
+                    companyId: hiringRequest.companyId,
+                    isDeleted: { $ne: true },
+                    $and: [{ $or: sharedVisibilityOr }, segregationFilter]
+                }
+                : {
+                    hiringRequestId,
+                    companyId: hiringRequest.companyId,
+                    isDeleted: { $ne: true },
+                    $or: sharedVisibilityOr
+                };
         } else {
             query = await buildAccessibleCandidateQuery(req.companyId, req.user, {
                 hiringRequestId,
@@ -1207,6 +1346,74 @@ const deleteCandidate = async (req, res) => {
     }
 };
 
+// Bulk delete candidates (supports duplicate cleanup)
+const bulkDeleteCandidates = async (req, res) => {
+    try {
+        const { candidateIds = [], hiringRequestId } = req.body || {};
+        if (!Array.isArray(candidateIds) || candidateIds.length === 0) {
+            return res.status(400).json({ message: 'Please select at least one candidate to delete' });
+        }
+
+        const validIds = candidateIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+        if (validIds.length === 0) {
+            return res.status(400).json({ message: 'No valid candidate IDs provided' });
+        }
+
+        const query = {
+            _id: { $in: validIds },
+            isDeleted: { $ne: true }
+        };
+        if (hiringRequestId && mongoose.Types.ObjectId.isValid(hiringRequestId)) {
+            query.hiringRequestId = hiringRequestId;
+        }
+
+        const candidates = await Candidate.find(query).populate('hiringRequestId');
+        if (candidates.length === 0) {
+            return res.status(404).json({ message: 'No matching candidates found' });
+        }
+
+        let deletedCount = 0;
+        for (const cand of candidates) {
+            const hr = cand.hiringRequestId;
+            if (!hr) continue;
+
+            const isCandidateOwner = String(hr.companyId) === String(req.companyId);
+            if (!isCandidateOwner) {
+                const shareEntry = Array.isArray(hr.sharedTenants) && hr.sharedTenants.find(
+                    (st) => String(st.companyId) === String(req.companyId)
+                );
+                if (!shareEntry || ['Pending', 'Rejected'].includes(shareEntry.status) || shareEntry.accessLevel === 'view_only') {
+                    continue;
+                }
+            }
+
+            const { hasAccess } = await ensureCandidateCapability(cand, req.companyId, req.user, TA_CAPABILITIES.EDIT, { hiringRequest: hr });
+            if (!hasAccess) continue;
+
+            if (cand.isTransferredToOnboarding) {
+                cand.isTransferredToOnboarding = false;
+                await cand.save();
+                await OnboardingEmployee.deleteOne({ candidateId: cand._id, companyId: cand.companyId || req.companyId });
+            }
+
+            await cand.softDelete(req.user._id);
+            deletedCount += 1;
+        }
+
+        if (deletedCount === 0) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to delete the selected candidate(s)' });
+        }
+
+        return res.status(200).json({
+            message: `${deletedCount} candidate(s) deleted successfully`,
+            deletedCount
+        });
+    } catch (error) {
+        console.error('Error bulk deleting candidates:', error);
+        return res.status(500).json({ message: 'Server error', error: error.message });
+    }
+};
+
 module.exports = {
     createCandidate,
     getCandidatesByHiringRequest,
@@ -1215,5 +1422,6 @@ module.exports = {
     getCandidateById,
     getCandidateDetailsById,
     updateCandidate,
-    deleteCandidate
+    deleteCandidate,
+    bulkDeleteCandidates
 };

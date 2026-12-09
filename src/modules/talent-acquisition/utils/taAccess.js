@@ -361,6 +361,42 @@ const canAccessHiringRequestForCapability = async (hiringRequest, user, capabili
     });
 };
 
+const canViewerAccessCandidateBySegregation = (candidate, hiringRequest, companyId) => {
+    if (!candidate || !hiringRequest || !companyId) {
+        return true;
+    }
+
+    const viewerCompanyId = normalizeId(companyId);
+    const ownerCompanyId = normalizeId(hiringRequest.companyId);
+    if (!viewerCompanyId || viewerCompanyId === ownerCompanyId) {
+        return true;
+    }
+
+    if (!hiringRequest?.sharingSettings?.segregateTenantData) {
+        return true;
+    }
+
+    const shareEntry = getAcceptedSharedTenantEntry(hiringRequest, companyId);
+    if (!shareEntry) {
+        return false;
+    }
+
+    const submitterCompanyId = normalizeId(candidate?.submittedByCompanyId);
+    if (submitterCompanyId && submitterCompanyId === viewerCompanyId) {
+        return true;
+    }
+
+    if (shareEntry.shareType === 'public_applications') {
+        return Boolean(
+            candidate?.publicApplicationId ||
+            candidate?.isPublicApplication ||
+            candidate?.source === 'Public Application'
+        );
+    }
+
+    return false;
+};
+
 const canAccessCandidateThroughHiringRequest = async ({
     candidate,
     hiringRequest,
@@ -382,8 +418,12 @@ const canAccessCandidateThroughHiringRequest = async ({
                 { 'sharedTenants.companyId': companyId }
             ]
         })
-            .select('createdBy ownership assignedUsers analyticsViewers client clientConfidential hiringDetails sharedTenants companyId')
+            .select('createdBy ownership assignedUsers analyticsViewers client clientConfidential hiringDetails sharedTenants sharingSettings companyId')
             .lean();
+    }
+
+    if (!canViewerAccessCandidateBySegregation(candidate, resolvedHiringRequest, companyId)) {
+        return false;
     }
 
     if (capability === TA_CAPABILITIES.EVALUATE_ROUND) {

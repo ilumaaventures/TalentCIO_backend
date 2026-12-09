@@ -24,7 +24,10 @@ const {
     getLegacyRoundsForPhase,
     hasLegacyPhase2InterviewActivity,
     getLegacyAverageRatingForPhase,
-    canAccessHiringRequest
+    canAccessHiringRequest,
+    buildTenantSegregationFilter,
+    getCandidateSubmitterCompanyId,
+    buildRequisitionDuplicateAnalysis
 } = require('../../utils/candidateAccess');
 
 const resolveAccessibleHiringRequestContext = async (hiringRequestId, companyId, user) => {
@@ -71,11 +74,15 @@ const resolveAccessibleHiringRequestContext = async (hiringRequestId, companyId,
             { hiringRequestId },
             { capability: TA_CAPABILITIES.VIEW }
         )
-        : {
-            hiringRequestId,
-            companyId: hiringRequest.companyId,
-            isDeleted: { $ne: true }
-        };
+        : (() => {
+            const segregationFilter = buildTenantSegregationFilter(hiringRequest, companyId);
+            return {
+                hiringRequestId,
+                companyId: hiringRequest.companyId,
+                isDeleted: { $ne: true },
+                ...(segregationFilter || {})
+            };
+        })();
 
     return { hiringRequest, isOwner, shareType, candidateQuery };
 };
@@ -112,7 +119,9 @@ exports.getCandidateCardFilters = async (req, res) => {
             filterPulledBy,
             filterUploadedBy,
             filterUploadType = 'All',
-            filterTransferred = 'All'
+            filterTransferred = 'All',
+            filterSubmittedByTenant = 'All',
+            filterDuplicatesOnly = 'false'
         } = req.query;
 
         if (!mongoose.Types.ObjectId.isValid(hiringRequestId)) {
@@ -137,10 +146,23 @@ exports.getCandidateCardFilters = async (req, res) => {
         applyDateRangeFilterToCandidateQuery(candidateQuery, dateField, effectiveStartDate, effectiveEndDate);
 
         const rawCandidates = await Candidate.find(candidateQuery)
-            .select('_id candidateName status decision profileShared uploadedAt interviewRounds profilePulledBy totalExperience relevantExperience preference isTransferred uploadedBy resumeUrl phase2Decision phase2InterviewStatus phase2InterviewerFeedback phase3Decision publicApplicationId isPublicApplication source')
+            .select('_id candidateName email mobile companyId submittedByCompanyId status decision profileShared uploadedAt interviewRounds profilePulledBy totalExperience relevantExperience preference isTransferred uploadedBy resumeUrl phase2Decision phase2InterviewStatus phase2InterviewerFeedback phase3Decision publicApplicationId isPublicApplication source')
             .populate('uploadedBy', 'firstName lastName')
             .lean();
-        const candidates = filterBySharedScope(rawCandidates, isOwner, shareType);
+        let candidates = filterBySharedScope(rawCandidates, isOwner, shareType);
+
+        if (isOwner) {
+            const normalizedTenantFilter = String(filterSubmittedByTenant || 'All').trim();
+            if (normalizedTenantFilter && normalizedTenantFilter !== 'All') {
+                candidates = candidates.filter(
+                    (c) => getCandidateSubmitterCompanyId(c, hiringRequest.companyId) === normalizedTenantFilter
+                );
+            }
+            if (parseBooleanQueryValue(filterDuplicatesOnly)) {
+                const dupAnalysis = buildRequisitionDuplicateAnalysis(rawCandidates);
+                candidates = candidates.filter((c) => dupAnalysis.duplicateMetaById.has(String(c._id)));
+            }
+        }
 
         const normalizedSearch = String(search || '').trim().toLowerCase();
         const normalizedPulledBy = parseStringArrayQuery(filterPulledBy);
@@ -488,7 +510,9 @@ exports.getCandidateRoundSummary = async (req, res) => {
             filterPulledBy,
             filterUploadedBy,
             filterUploadType = 'All',
-            filterTransferred = 'All'
+            filterTransferred = 'All',
+            filterSubmittedByTenant = 'All',
+            filterDuplicatesOnly = 'false'
         } = req.query;
 
         if (!mongoose.Types.ObjectId.isValid(hiringRequestId)) {

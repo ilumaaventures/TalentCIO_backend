@@ -304,6 +304,16 @@ const HiringRequestSchema = new mongoose.Schema({
         type: [sharedTenantSchema],
         default: []
     },
+    sharingSettings: {
+        segregateTenantData: {
+            type: Boolean,
+            default: false
+        },
+        allowDuplicateCandidates: {
+            type: Boolean,
+            default: false
+        }
+    },
     companyId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Company',
