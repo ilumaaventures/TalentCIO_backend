@@ -83,7 +83,9 @@ const stripHtml = (html = '') => String(html || '').replace(/<[^>]+>/g, ' ').rep
 
 const buildTATemplateData = ({ candidate, hiringRequest, companyName, recruiterName, customData = {} }) => {
     const candidateName = candidate.candidateName || `${candidate.firstName || ''} ${candidate.lastName || ''}`.trim() || 'Candidate';
-    const jobTitle = hiringRequest?.roleDetails?.jobTitle || candidate.jobTitle || 'Role';
+    const jobTitle = hiringRequest?.roleDetails?.title || hiringRequest?.roleDetails?.jobTitle || candidate.jobTitle || 'Role';
+    const designation = hiringRequest?.roleDetails?.designation || jobTitle;
+    const workLocation = hiringRequest?.requirements?.location || hiringRequest?.employmentDetails?.workLocation || candidate.workLocation || '';
 
     return {
         candidateName,
@@ -96,16 +98,17 @@ const buildTATemplateData = ({ candidate, hiringRequest, companyName, recruiterN
         mobile: candidate.mobile || candidate.phone || '',
         phoneNumber: candidate.mobile || candidate.phone || '',
         jobTitle,
-        designation: hiringRequest?.roleDetails?.designation || jobTitle,
+        designation,
         client: hiringRequest?.client || '',
+        clientName: hiringRequest?.client || '',
         department: hiringRequest?.roleDetails?.department || '',
         offerDate: formatDate(candidate.offerDate),
         dateOfOffer: formatDate(candidate.offerDate),
-        workLocation: hiringRequest?.employmentDetails?.workLocation || candidate.workLocation || '',
-        employmentDetails: [hiringRequest?.roleDetails?.designation || jobTitle, hiringRequest?.roleDetails?.department || '', hiringRequest?.employmentDetails?.workLocation || '']
+        workLocation,
+        employmentDetails: [designation, hiringRequest?.roleDetails?.department || '', workLocation]
             .filter(Boolean)
             .join(' | '),
-        location: candidate.location || hiringRequest?.employmentDetails?.workLocation || '',
+        location: candidate.location || workLocation || '',
         managerName: candidate.managerName || '',
         managerEmail: candidate.managerEmail || '',
         recruiterName: recruiterName || 'Talent Acquisition Team',
@@ -115,6 +118,8 @@ const buildTATemplateData = ({ candidate, hiringRequest, companyName, recruiterN
         interviewDate: formatDate(candidate.interviewDate),
         interviewLink: candidate.interviewLink || '',
         customNote: customData.customNote || '',
+        additionalDetails: customData.additionalDetails || '',
+        JD: hiringRequest?.jobDescription || hiringRequest?.publicJobDescription || '',
         currentYear: String(new Date().getFullYear()),
         currentDate: formatDate(new Date()),
         ...customData
