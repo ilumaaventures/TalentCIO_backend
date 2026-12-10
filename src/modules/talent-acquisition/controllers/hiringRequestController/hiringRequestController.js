@@ -594,6 +594,22 @@ exports.getHiringRequests = async (req, res) => {
     }
 };
 
+exports.getHiringRequestOptions = async (req, res) => {
+    try {
+        res.set('Cache-Control', 'private, max-age=30, stale-while-revalidate=30');
+        const accessibleQuery = await buildAccessibleHiringRequestQuery(req.companyId, req.user);
+        const requests = await HiringRequest.find(accessibleQuery)
+            .select('requestId roleDetails.title roleDetails.department client clientConfidential status isPublic isResourceGatewayPublic companyId createdAt')
+            .sort({ createdAt: -1 })
+            .limit(500)
+            .lean();
+        res.json({ requests });
+    } catch (error) {
+        console.error('Error fetching hiring request options:', error);
+        res.status(500).json({ message: 'Failed to fetch hiring request options' });
+    }
+};
+
 exports.getHiringRequestPhases = async (req, res) => {
     try {
         const hiringRequest = await HiringRequest.findOne({
@@ -609,7 +625,7 @@ exports.getHiringRequestPhases = async (req, res) => {
                     }
                 }
             ]
-        }).select('companyId sharedTenants phases recruitmentPhases useDynamicPhases ownership assignedUsers analyticsViewers client');
+        }).select('companyId sharedTenants phases recruitmentPhases useDynamicPhases ownership assignedUsers analyticsViewers client').lean();
 
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found' });
@@ -637,7 +653,7 @@ exports.getHiringRequestById = async (req, res) => {
                     { 'sharedTenants.companyId': req.companyId }
                 ]
             })
-        );
+        ).lean();
 
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found' });
@@ -1577,7 +1593,7 @@ exports.shareHiringRequest = async (req, res) => {
             const io = req.app ? req.app.get('io') : null;
             const roleTitle = hiringRequest.roleDetails?.title || hiringRequest.roleDetails?.jobTitle || 'Untitled Position';
             const targetUsers = await User.find({
-                companyId: targetCompanyId,
+                companyId: targetCompany._id,
                 isActive: true,
                 isDeleted: { $ne: true }
             })
@@ -1781,7 +1797,7 @@ exports.updateHiringRequestShare = async (req, res) => {
             const io = req.app ? req.app.get('io') : null;
             const roleTitle = hiringRequest.roleDetails?.title || hiringRequest.roleDetails?.jobTitle || 'Untitled Position';
             const targetUsers = await User.find({
-                companyId: targetCompanyId,
+                companyId: targetCompany._id,
                 isActive: true,
                 isDeleted: { $ne: true }
             })

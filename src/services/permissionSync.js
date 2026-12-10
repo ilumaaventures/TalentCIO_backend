@@ -38,23 +38,25 @@ const syncPermissions = async () => {
         // Clean up any corrupted permissions with null or empty key
         await Permission.deleteMany({ $or: [{ key: null }, { key: '' }, { key: { $exists: false } }] });
 
-        // 1. Get all config permissions keys
-        const configKeys = permissionConfig.map(p => p.key);
-
-        const allPermissionIds = [];
-
-        // 2. Upsert (Insert or Update) permissions from config
-        for (const perm of permissionConfig) {
-            const savedPerm = await Permission.findOneAndUpdate(
-                { key: perm.key },
-                {
-                    module: perm.module,
-                    description: perm.description,
-                    isDeprecated: false
-                },
-                { upsert: true, new: true }
+        // 1. Batch upsert permissions from config in a single MongoDB bulkWrite
+        if (permissionConfig.length > 0) {
+            await Permission.bulkWrite(
+                permissionConfig.map((perm) => ({
+                    updateOne: {
+                        filter: { key: perm.key },
+                        update: {
+                            $set: {
+                                module: perm.module,
+                                description: perm.description,
+                                isDeprecated: false
+                            },
+                            $setOnInsert: { key: perm.key }
+                        },
+                        upsert: true
+                    }
+                })),
+                { ordered: false }
             );
-            allPermissionIds.push(savedPerm._id);
         }
 
         // 3. We will NOT mark permissions not in config as deprecated, 

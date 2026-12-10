@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const axios = require('axios');
 const Company = require('../modules/company/company.model');
@@ -11,9 +12,11 @@ const {
 
 const EMAIL_CONFIG_CACHE_TTL_MS = 5 * 60 * 1000;
 const EMAIL_CONFIG_CACHE_MAX_SIZE = 500;
+const SMTP_TRANSPORTER_CACHE_MAX_SIZE = 100;
 const PLATFORM_EMAIL_ACCOUNT_ID = 'platform';
 const LEGACY_EMAIL_ACCOUNT_ID = 'legacy-default';
 const emailConfigCache = new Map();
+const smtpTransporterCache = new Map();
 
 const getCacheKey = (companyId) => String(companyId || '');
 
@@ -24,13 +27,24 @@ const clearCompanyEmailConfigCache = (companyId) => {
 
 const getCompanyTransporter = (emailCfg = {}) => {
     const smtp = emailCfg.smtp || {};
-    return nodemailer.createTransport({
+    const pass = decrypt(smtp.pass);
+    const secure = Boolean(smtp.secure || smtp.port === 465);
+    const port = smtp.port || 587;
+    const passDigest = crypto.createHash('sha256').update(String(pass || '')).digest('hex').slice(0, 16);
+    const transportKey = `${smtp.host || ''}:${port}:${smtp.user || ''}:${secure}:${passDigest}`;
+
+    const cached = smtpTransporterCache.get(transportKey);
+    if (cached) {
+        return cached;
+    }
+
+    const transporter = nodemailer.createTransport({
         host: smtp.host,
-        port: smtp.port || 587,
-        secure: smtp.secure || smtp.port === 465,
+        port,
+        secure,
         auth: {
             user: smtp.user,
-            pass: decrypt(smtp.pass)
+            pass
         },
         pool: true,          // reuse TCP connections across emails
         maxConnections: 1,   // 1 connection avoids parallel connection-burst rate limits on Hostinger/Titan
@@ -39,6 +53,18 @@ const getCompanyTransporter = (emailCfg = {}) => {
         greetingTimeout: 10000,
         socketTimeout: 30000
     });
+
+    if (smtpTransporterCache.size >= SMTP_TRANSPORTER_CACHE_MAX_SIZE) {
+        const oldestKey = smtpTransporterCache.keys().next().value;
+        const oldestTransporter = smtpTransporterCache.get(oldestKey);
+        smtpTransporterCache.delete(oldestKey);
+        if (oldestTransporter && typeof oldestTransporter.close === 'function') {
+            try { oldestTransporter.close(); } catch {}
+        }
+    }
+    smtpTransporterCache.set(transportKey, transporter);
+
+    return transporter;
 };
 
 const isRateLimitError = (error) => {

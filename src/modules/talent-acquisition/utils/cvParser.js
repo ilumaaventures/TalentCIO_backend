@@ -2,59 +2,7 @@ const pdf = require('pdf-parse');
 const mammoth = require('mammoth');
 const { normalizeCandidateName } = require('./nameFormatter');
 
-/**
- * Basic non-AI CV Parser using Regex and Keyword matching.
- * @param {Buffer} fileBuffer - The CV file content.
- * @param {string} fileType - The MIME type (application/pdf or application/vnd.openxmlformats-officedocument.wordprocessingml.document).
- */
-async function parseCV(fileBuffer, fileType) {
-    let text = '';
-
-    try {
-        if (fileType === 'application/pdf') {
-            const data = await pdf(fileBuffer);
-            text = data.text;
-        } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || fileType === 'application/msword' || (typeof fileType === 'string' && (fileType.includes('word') || fileType.includes('officedocument')))) {
-            const data = await mammoth.extractRawText({ buffer: fileBuffer });
-            text = data.value;
-        } else {
-            throw new Error('Unsupported file type');
-        }
-    } catch (error) {
-        console.error('Error extracting text from CV:', error);
-        throw new Error('Failed to extract text from the uploaded file.');
-    }
-
-    // --- ENTITY EXTRACTION (NON-AI) ---
-
-    // 1. Email Extraction
-    const emailRegex = /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi;
-    const emails = text.match(emailRegex) || [];
-    const email = emails.length > 0 ? emails[0] : '';
-
-    // 2. Mobile Number Extraction
-    // Patterns for 10-digit numbers, international formats, etc.
-    const phoneRegex = /(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/g;
-    const phones = text.match(phoneRegex) || [];
-    const mobile = phones.length > 0 ? phones[0].trim() : '';
-
-    // 3. Name Extraction (Heuristics)
-    // Often the name is in the first 3 lines of text.
-    const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-    let name = '';
-    if (lines.length > 0) {
-        // Find the first line that doesn't look like common metadata or contact info
-        for (let i = 0; i < Math.min(5, lines.length); i++) {
-            const line = lines[i];
-            if (!line.includes('@') && !/\d{5,}/.test(line) && line.split(' ').length >= 2) {
-                name = line;
-                break;
-            }
-        }
-    }
-
-    // 4. Skills Extraction (Keyword Matching)
-const skillsDictionary = [
+const SKILLS_DICTIONARY = [
   // ================== FRONTEND ==================
   'React', 'Next.js', 'Node.js', 'Express', 'JavaScript', 'JS', 'TypeScript', 'TS', 'Angular', 'Vue.js', 'Svelte',
   'HTML', 'HTML5', 'CSS', 'CSS3', 'Tailwind', 'TailwindCSS', 'SASS', 'SCSS', 'Bootstrap', 'Redux', 'Zustand', 'Context API', 'GraphQL',
@@ -571,13 +519,71 @@ const skillsDictionary = [
   'Cosplay', 'LARPing', 'Board Game Design', 'Worldbuilding'
 ];
 
-    const detectedSkills = [];
-    skillsDictionary.forEach(skill => {
-        const regex = new RegExp(`\\b${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi');
-        if (regex.test(text)) {
-            detectedSkills.push(skill);
+const PRECOMPILED_SKILL_MATCHERS = SKILLS_DICTIONARY.map((skill) => ({
+    skill,
+    regex: new RegExp(`\\b${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+}));
+const EMAIL_EXTRACTION_REGEX = /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
+const PHONE_EXTRACTION_REGEX = /(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/;
+const FIVE_PLUS_DIGITS_REGEX = /\d{5,}/;
+
+/**
+ * Basic non-AI CV Parser using Regex and Keyword matching.
+ * @param {Buffer} fileBuffer - The CV file content.
+ * @param {string} fileType - The MIME type (application/pdf or application/vnd.openxmlformats-officedocument.wordprocessingml.document).
+ */
+async function parseCV(fileBuffer, fileType) {
+    let text = '';
+
+    try {
+        if (fileType === 'application/pdf') {
+            const data = await pdf(fileBuffer);
+            text = data.text;
+        } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || fileType === 'application/msword' || (typeof fileType === 'string' && (fileType.includes('word') || fileType.includes('officedocument')))) {
+            const data = await mammoth.extractRawText({ buffer: fileBuffer });
+            text = data.value;
+        } else {
+            throw new Error('Unsupported file type');
         }
-    });
+    } catch (error) {
+        console.error('Error extracting text from CV:', error);
+        throw new Error('Failed to extract text from the uploaded file.');
+    }
+
+    // --- ENTITY EXTRACTION (NON-AI) ---
+
+    // 1. Email Extraction
+    const emailMatch = text.match(EMAIL_EXTRACTION_REGEX);
+    const email = emailMatch ? emailMatch[0] : '';
+
+    // 2. Mobile Number Extraction
+    // Patterns for 10-digit numbers, international formats, etc.
+    const phoneMatch = text.match(PHONE_EXTRACTION_REGEX);
+    const mobile = phoneMatch ? phoneMatch[0].trim() : '';
+
+    // 3. Name Extraction (Heuristics)
+    // Often the name is in the first 3 lines of text.
+    const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+    let name = '';
+    if (lines.length > 0) {
+        // Find the first line that doesn't look like common metadata or contact info
+        for (let i = 0; i < Math.min(5, lines.length); i++) {
+            const line = lines[i];
+            if (!line.includes('@') && !FIVE_PLUS_DIGITS_REGEX.test(line) && line.split(' ').length >= 2) {
+                name = line;
+                break;
+            }
+        }
+    }
+
+    // 4. Skills Extraction (Pre-compiled Keyword Matching)
+    const detectedSkills = [];
+    for (let i = 0; i < PRECOMPILED_SKILL_MATCHERS.length; i += 1) {
+        const entry = PRECOMPILED_SKILL_MATCHERS[i];
+        if (entry.regex.test(text)) {
+            detectedSkills.push(entry.skill);
+        }
+    }
 
     // 5. Total Experience (Heuristics)
     // Look for numbers followed by "years" or "exp"

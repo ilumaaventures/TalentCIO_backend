@@ -156,6 +156,7 @@ userSchema.index(
     }
 );
 userSchema.index({ companyId: 1, isDeleted: 1 });
+userSchema.index({ email: 1, isActive: 1 });
 
 // Encrypt password before save and handle token invalidation
 userSchema.pre('save', async function () {

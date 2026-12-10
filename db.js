@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const connectDB = async () => {
     try {
         await mongoose.connect(process.env.MONGO_URI, {
-            maxPoolSize: 10,                  // allow up to 10 concurrent connections
+            maxPoolSize: 30,                  // handle parallel dashboard/TA bursts without queuing
             serverSelectionTimeoutMS: 5000,   // fail fast if MongoDB unreachable
             socketTimeoutMS: 45000,           // drop idle sockets after 45 s
             bufferCommands: false,            // disable query buffering when disconnected

@@ -19,10 +19,15 @@ const ANNOUNCEMENT_FIELD_LIMITS = {
     commentText: 1200
 };
 
-const setPrivateCache = (res) => {
-    res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.set('Pragma', 'no-cache');
-    res.set('Expires', '0');
+const setPrivateCache = (res, maxAgeSeconds = 20) => {
+    const ttl = Math.max(Number(maxAgeSeconds) || 0, 0);
+    if (ttl <= 0) {
+        res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.set('Pragma', 'no-cache');
+        res.set('Expires', '0');
+        return;
+    }
+    res.set('Cache-Control', `private, max-age=${ttl}, stale-while-revalidate=${ttl}`);
 };
 
 const monthDayFormatter = new Intl.DateTimeFormat('en-IN', {

@@ -7,7 +7,7 @@ const { sendEmailForCompany } = require('../../services/companyEmailService');
 const NotificationService = require('../../services/notificationService');
 const crypto = require('crypto');
 const { normalizeEnabledModules } = require('../company/enabledModules');
-const { augmentPermissionKeysForRoles, resolveRolesWithInheritance } = require('../../utils/permissionResolver');
+const { augmentPermissionKeysForRoles, resolveRolesWithInheritance, getAllPermissions } = require('../../utils/permissionResolver');
 const { invalidateAuthUserCache } = require('../../common/middleware/authMiddleware');
 const { clearSessionCookie, setSessionCookie } = require('../../common/utils/sessionCookies');
 const Company = require('../company/company.model');
@@ -143,7 +143,9 @@ const loginUser = async (req, res) => {
 
             if (matchedUsers.length === 1 && matchedUsers[0]?.companyId) {
                 req.companyId = matchedUsers[0].companyId;
-                req.company = await Company.findById(req.companyId).lean();
+                req.company = await Company.findById(req.companyId)
+                    .select('-settings.email.brevoApiKey -settings.email.smtp -settings.payrollIntegration')
+                    .lean();
             } else if (matchedUsers.length > 1) {
                 return res.status(400).json({
                     message: 'Multiple workspaces found for this email. Please use your workspace login link.'
@@ -155,14 +157,13 @@ const loginUser = async (req, res) => {
             return res.status(401).json({ message: 'Invalid email or password' });
         }
 
-        const company = req.company || await Company.findById(req.companyId).lean();
+        const company = req.company || await Company.findById(req.companyId)
+            .select('-settings.email.brevoApiKey -settings.email.smtp -settings.payrollIntegration')
+            .lean();
 
-        const user = await User.findOne({ email: normalizedEmail, companyId: req.companyId }).populate({
-            path: 'roles',
-            populate: {
-                path: 'permissions'
-            }
-        }).populate('reportingManagers', 'firstName lastName');
+        const user = await User.findOne({ email: normalizedEmail, companyId: req.companyId })
+            .populate('roles', 'name')
+            .populate('reportingManagers', 'firstName lastName');
 
         // Check if user exists and password is correct
         if (!user || !(await user.matchPassword(password))) {
@@ -233,15 +234,18 @@ const loginUser = async (req, res) => {
 
         // Wildcard Expansion: If user has '*', provide ALL permissions
         let hasAllPermissions = false;
-        const Permission = require('../user/permission.model');
         let totalPerms = 0, directReportsCount = 0, taCount = 0, analyticsViewerCount = 0;
 
         const enabledModules = company?.enabledModules || [];
         const { filterPermissionsByEnabledModules } = require('../company/enabledModules');
+        const dossierProfilePromise = EmployeeProfile.findOne({ user: user._id })
+            .select('personal contact employment hris documentSubmissionStatus documents.title documents.isDeleted documents.verificationStatus pendingUpdates +identity.aadhaarNumber +identity.panNumber')
+            .lean();
+        let dossierProfile = null;
 
         if (permissions.includes('*')) {
             hasAllPermissions = true;
-            const allPermissions = await Permission.find({});
+            const allPermissions = await getAllPermissions();
             const filteredAll = filterPermissionsByEnabledModules(allPermissions, enabledModules);
 
             // Add all permission keys
@@ -250,7 +254,7 @@ const loginUser = async (req, res) => {
 
             // Run auth queries in parallel
             const assignedClientNames = getAssignedClientNames(user);
-            [directReportsCount, taCount, analyticsViewerCount] = await Promise.all([
+            [directReportsCount, taCount, analyticsViewerCount, dossierProfile] = await Promise.all([
                 User.countDocuments({ reportingManagers: user._id }),
                 HiringRequest.countDocuments({
                     companyId: user.companyId,
@@ -265,13 +269,14 @@ const loginUser = async (req, res) => {
                 HiringRequest.countDocuments({
                     companyId: user.companyId,
                     analyticsViewers: user._id
-                })
+                }),
+                dossierProfilePromise
             ]);
         } else {
             // Run auth queries in parallel
             const assignedClientNames = getAssignedClientNames(user);
-            [totalPerms, directReportsCount, taCount, analyticsViewerCount] = await Promise.all([
-                Permission.countDocuments({ key: { $ne: '*' } }),
+            [totalPerms, directReportsCount, taCount, analyticsViewerCount, dossierProfile] = await Promise.all([
+                getAllPermissions().then((all) => all.filter((p) => p.key !== '*').length),
                 User.countDocuments({ reportingManagers: user._id }),
                 HiringRequest.countDocuments({
                     companyId: user.companyId,
@@ -286,7 +291,8 @@ const loginUser = async (req, res) => {
                 HiringRequest.countDocuments({
                     companyId: user.companyId,
                     analyticsViewers: user._id
-                })
+                }),
+                dossierProfilePromise
             ]);
 
             if (totalPerms > 0 && permissions.length >= totalPerms) {
@@ -313,9 +319,6 @@ const loginUser = async (req, res) => {
             ? { ...company, enabledModules: normalizeEnabledModules(company.enabledModules || []) }
             : null;
 
-        const dossierProfile = await EmployeeProfile.findOne({ user: user._id })
-            .select('personal contact employment hris documentSubmissionStatus documents pendingUpdates +identity.aadhaarNumber +identity.panNumber')
-            .lean();
         const dossierStatus = checkDossierCompleteness(dossierProfile || {});
 
         const jwtToken = generateToken(user._id, user.tokenVersion);
@@ -563,7 +566,7 @@ const getBirthdayStatus = async (req, res) => {
         const companyId = req.companyId;
 
         // 1. Check EmployeeProfile
-        const profile = await EmployeeProfile.findOne({ user: userId, companyId }).select('personal.dob');
+        const profile = await EmployeeProfile.findOne({ user: userId, companyId }).select('personal.dob').lean();
         let dob = profile?.personal?.dob;
 
         // 2. Fallback to OnboardingEmployee
@@ -571,7 +574,7 @@ const getBirthdayStatus = async (req, res) => {
             const onboardingRecord = await OnboardingEmployee.findOne({ 
                 transferredToUserId: userId, 
                 companyId 
-            }).select('personalDetails.dateOfBirth');
+            }).select('personalDetails.dateOfBirth').lean();
             dob = onboardingRecord?.personalDetails?.dateOfBirth;
         }
 

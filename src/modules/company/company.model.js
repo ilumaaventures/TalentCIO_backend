@@ -308,5 +308,7 @@ const companySchema = new mongoose.Schema({
 
 // Index for tenant middleware lookup is defined inline on the 'subdomain' field (unique: true)
 companySchema.index({ status: 1 });
+companySchema.index({ name: 1 }, { collation: { locale: 'en', strength: 2 } });
+companySchema.index({ 'settings.careers.enableResourceGatewayPublishing': 1, status: 1 });
 
 module.exports = mongoose.model('Company', companySchema);

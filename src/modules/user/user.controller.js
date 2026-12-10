@@ -34,31 +34,50 @@ const isPrimaryCompanyAdmin = ({ user, companyEmail, oldestSystemUserId }) => {
     return isMatchByEmail || isMatchByOldestSystemUser;
 };
 
-const getPrimaryAdminProtectionContext = async (companyId) => {
-    const [company, systemUsers] = await Promise.all([
-        Company.findById(companyId).select('email').lean(),
-        User.find({ companyId }, null, { includeDeleted: true })
-            .select('_id email createdAt roles')
-            .populate('roles', 'name isSystem')
-            .lean()
+const PRIMARY_ADMIN_CACHE_TTL_MS = 60 * 1000;
+const primaryAdminCache = new Map();
+
+const getPrimaryAdminProtectionContext = async (companyId, companyEmailHint = null) => {
+    const cacheKey = String(companyId || '');
+    const cached = primaryAdminCache.get(cacheKey);
+    if (cached && (Date.now() - cached.cachedAt) < PRIMARY_ADMIN_CACHE_TTL_MS) {
+        return cached.value;
+    }
+
+    const systemRoles = await Role.find({ companyId, isSystem: true }).select('_id').lean();
+    const systemRoleIds = systemRoles.map((role) => role._id);
+
+    const [company, oldestSystemUser] = await Promise.all([
+        companyEmailHint !== null && companyEmailHint !== undefined
+            ? Promise.resolve({ email: companyEmailHint })
+            : Company.findById(companyId).select('email').lean(),
+        systemRoleIds.length > 0
+            ? User.findOne({ companyId, roles: { $in: systemRoleIds } }, null, { includeDeleted: true })
+                .sort({ createdAt: 1 })
+                .select('_id')
+                .lean()
+            : Promise.resolve(null)
     ]);
 
-    const oldestSystemUser = systemUsers
-        .filter((user) => Array.isArray(user.roles) && user.roles.some((role) => role?.isSystem === true))
-        .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))[0];
-
-    return {
+    const value = {
         companyEmail: company?.email || '',
         oldestSystemUserId: oldestSystemUser?._id || null
     };
+
+    if (primaryAdminCache.size > 500) {
+        primaryAdminCache.clear();
+    }
+    primaryAdminCache.set(cacheKey, { value, cachedAt: Date.now() });
+
+    return value;
 };
 
-const attachPrimaryAdminFlags = async (users, companyId) => {
+const attachPrimaryAdminFlags = async (users, companyId, companyEmailHint = null) => {
     if (!Array.isArray(users) || users.length === 0) {
         return users || [];
     }
 
-    const protectionContext = await getPrimaryAdminProtectionContext(companyId);
+    const protectionContext = await getPrimaryAdminProtectionContext(companyId, companyEmailHint);
 
     return users.map((user) => ({
         ...user,
@@ -92,14 +111,24 @@ const normalizeWorkLocation = (value) => {
 };
 
 const USER_LIST_SELECT = 'firstName lastName email roles reportingManagers employeeProfile department departmentRef designationRef workLocation employmentType employeeCode joiningDate isActive isInterviewer isPulledByCalledBy isDeleted profilePicture createdAt updatedAt attendanceMode attendanceShiftCode isTotalWorkforce';
+const USER_MINIMAL_SELECT = 'firstName lastName email roles reportingManagers department departmentRef designationRef workLocation employmentType employeeCode isActive profilePicture attendanceMode attendanceShiftCode isInterviewer isPulledByCalledBy isTotalWorkforce';
 
-const buildUsersListQuery = (companyId, includeDeleted = false, extraFilters = {}) => (
-    User.find(
+const buildUsersListQuery = (companyId, includeDeleted = false, extraFilters = {}, { minimal = false } = {}) => {
+    const query = User.find(
         { companyId, ...extraFilters },
         null,
         includeDeleted ? { includeDeleted: true } : undefined
-    )
-        .select(USER_LIST_SELECT)
+    ).select(minimal ? USER_MINIMAL_SELECT : USER_LIST_SELECT);
+
+    if (minimal) {
+        return query
+            .populate('roles', 'name isSystem')
+            .populate('departmentRef', 'name code')
+            .populate('designationRef', 'title level')
+            .populate('reportingManagers', 'firstName lastName email');
+    }
+
+    return query
         .populate({
             path: 'roles',
             select: 'name isSystem permissions',
@@ -108,8 +137,8 @@ const buildUsersListQuery = (companyId, includeDeleted = false, extraFilters = {
         .populate('departmentRef', 'name code')
         .populate('designationRef', 'title level')
         .populate('reportingManagers', 'firstName lastName email')
-        .populate('employeeProfile', 'hris')
-);
+        .populate('employeeProfile', 'hris');
+};
 
 const handleUserError = (error, res, fallbackMessage = 'Server Error') => {
     console.error(error);
@@ -147,13 +176,17 @@ const getUsers = async (req, res) => {
             : req.query.active === 'false'
                 ? { isActive: false }
                 : {};
+        const minimal = req.query.minimal === 'true';
         const parsedPage = Number.parseInt(req.query.page, 10);
         const parsedLimit = Number.parseInt(req.query.limit, 10);
         const hasPagination = Number.isFinite(parsedPage) || Number.isFinite(parsedLimit);
 
         if (!hasPagination) {
-            const users = await buildUsersListQuery(req.companyId, includeDeleted, activeFilter).lean();
-            const usersWithFlags = await attachPrimaryAdminFlags(users, req.companyId);
+            const users = await buildUsersListQuery(req.companyId, includeDeleted, activeFilter, { minimal }).lean();
+            if (minimal) {
+                return res.json(users);
+            }
+            const usersWithFlags = await attachPrimaryAdminFlags(users, req.companyId, req.company?.email);
             return res.json(usersWithFlags);
         }
 
@@ -169,7 +202,7 @@ const getUsers = async (req, res) => {
         }
 
         const [users, total] = await Promise.all([
-            buildUsersListQuery(req.companyId, includeDeleted, activeFilter)
+            buildUsersListQuery(req.companyId, includeDeleted, activeFilter, { minimal })
                 .sort({ joiningDate: -1, createdAt: -1 })
                 .skip(skip)
                 .limit(limit)
@@ -177,7 +210,9 @@ const getUsers = async (req, res) => {
             totalQuery
         ]);
 
-        const usersWithFlags = await attachPrimaryAdminFlags(users, req.companyId);
+        const usersWithFlags = minimal
+            ? users
+            : await attachPrimaryAdminFlags(users, req.companyId, req.company?.email);
 
         return res.json({
             users: usersWithFlags,
@@ -819,7 +854,7 @@ const getMyself = async (req, res) => {
                     .lean(),
             analyticsViewerCountPromise,
             EmployeeProfile.findOne({ user: req.user._id })
-                .select('personal contact employment hris documentSubmissionStatus documents pendingUpdates +identity.aadhaarNumber +identity.panNumber')
+                .select('personal contact employment hris documentSubmissionStatus documents.title documents.isDeleted documents.verificationStatus pendingUpdates +identity.aadhaarNumber +identity.panNumber')
                 .lean()
         ]);
 

@@ -51,6 +51,17 @@ const PERMISSION_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 let permissionCache = null;
 let permissionCachedAt = 0;
 
+const ROLE_GRAPH_CACHE_TTL_MS = 30 * 1000; // 30 seconds
+const roleGraphCache = new Map();
+
+const invalidateRoleGraphCache = (companyId = null) => {
+    if (companyId) {
+        roleGraphCache.delete(String(companyId));
+    } else {
+        roleGraphCache.clear();
+    }
+};
+
 const getAllPermissions = async () => {
     if (permissionCache && (Date.now() - permissionCachedAt) < PERMISSION_CACHE_TTL_MS) {
         return permissionCache;
@@ -61,16 +72,19 @@ const getAllPermissions = async () => {
 };
 
 /**
- * HIGH-2 Fix: Load the ENTIRE company role graph in a SINGLE query,
+ * HIGH-2 Fix: Load the ENTIRE company role graph in a SINGLE query (cached 30s),
  * then resolve inheritance entirely in memory.
- *
- * Old approach: BFS while-loop that issued one DB query per inheritance level
- * (e.g., 3-level deep = 3 sequential round-trips).
- *
- * New approach: One query loads all roles for the company + global roles,
- * then the BFS traversal is pure in-memory Map lookups — O(N) total.
  */
 const fetchRoleGraph = async ({ roleIds = [], companyId }) => {
+    const cacheKey = companyId ? String(companyId) : 'global';
+    const cached = roleGraphCache.get(cacheKey);
+    const allPermissions = await getAllPermissions();
+    const permissionMap = new Map(allPermissions.map(p => [normalizeId(p._id), p]));
+
+    if (cached && (Date.now() - cached.cachedAt) < ROLE_GRAPH_CACHE_TTL_MS) {
+        return { roleMap: cached.roleMap, permissionMap };
+    }
+
     // Fetch ALL roles relevant to this company in a SINGLE query
     const allRoles = await Role.find({
         ...getRoleCompanyMatch(companyId)
@@ -80,17 +94,7 @@ const fetchRoleGraph = async ({ roleIds = [], companyId }) => {
 
     // Build a Map of all available roles for O(1) lookup during BFS
     const roleMap = new Map(allRoles.map(role => [normalizeId(role._id), role]));
-
-    // Collect all permission IDs referenced by any role
-    const permissionIds = [...new Set(
-        allRoles.flatMap(role =>
-            Array.isArray(role.permissions) ? role.permissions.map(normalizeId).filter(Boolean) : []
-        )
-    )];
-
-    // Fetch permissions — uses cache to avoid repeated DB hits
-    const allPermissions = await getAllPermissions();
-    const permissionMap = new Map(allPermissions.map(p => [normalizeId(p._id), p]));
+    roleGraphCache.set(cacheKey, { roleMap, cachedAt: Date.now() });
 
     return { roleMap, permissionMap };
 };
@@ -234,5 +238,6 @@ module.exports = {
     augmentPermissionKeysForRoles,
     resolveRolesWithInheritance,
     validateRoleInheritanceGraph,
+    invalidateRoleGraphCache,
     getAllPermissions // exported for use in pageBootstrapController
 };

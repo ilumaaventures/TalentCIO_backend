@@ -11,7 +11,8 @@ const { HiringRequest } = require('../talent-acquisition/model/hiringRequest.mod
 const Candidate = require('../talent-acquisition/model/candidate.model');
 const { setSessionCookie, clearSessionCookie } = require('../../common/utils/sessionCookies');
 const { normalizeEnabledModules, filterPermissionsByEnabledModules } = require('../company/enabledModules');
-const { augmentPermissionKeysForRoles } = require('../../utils/permissionResolver');
+const { augmentPermissionKeysForRoles, getAllPermissions } = require('../../utils/permissionResolver');
+const { invalidateImpersonationCache } = require('../../common/middleware/authMiddleware');
 const { checkDossierCompleteness } = require('../dossier/dossierCompleteness');
 
 const IMPERSONATION_TTL_MS = 30 * 60 * 1000; // 30 minutes
@@ -82,7 +83,7 @@ const buildUserProfilePayload = async (user, company) => {
 
     if (permissions.includes('*')) {
         hasAllPermissions = true;
-        const allPermissions = await Permission.find({}).lean();
+        const allPermissions = await getAllPermissions();
         const filteredAll = filterPermissionsByEnabledModules(allPermissions, enabledModules);
         permissions = [...new Set([...permissions, ...filteredAll.map((p) => p.key)])];
 
@@ -104,8 +105,9 @@ const buildUserProfilePayload = async (user, company) => {
             })
         ]);
     } else {
-        [totalPerms, directReportsCount, taCount, analyticsViewerCount] = await Promise.all([
-            Permission.countDocuments({ key: { $ne: '*' } }),
+        let allPermissionsList = [];
+        [allPermissionsList, directReportsCount, taCount, analyticsViewerCount] = await Promise.all([
+            getAllPermissions(),
             User.countDocuments({ reportingManagers: user._id }),
             HiringRequest.countDocuments({
                 companyId: user.companyId,
@@ -122,6 +124,7 @@ const buildUserProfilePayload = async (user, company) => {
                 analyticsViewers: user._id
             })
         ]);
+        totalPerms = allPermissionsList.filter((p) => p.key !== '*').length;
 
         if (totalPerms > 0 && permissions.length >= totalPerms) {
             hasAllPermissions = true;
@@ -411,6 +414,7 @@ const endImpersonation = async (req, res) => {
                 endedReason: 'manual'
             }
         );
+        invalidateImpersonationCache(jti);
 
         const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '';
 

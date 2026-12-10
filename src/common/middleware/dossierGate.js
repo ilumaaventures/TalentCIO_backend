@@ -14,8 +14,18 @@ const EmployeeProfile = require('../../modules/dossier/employeeProfile.model');
 const { checkDossierCompleteness } = require('../../modules/dossier/dossierCompleteness');
 
 const ADMIN_ROLE_NAMES = new Set(['Admin', 'Super Admin', 'System Admin']);
+const DOSSIER_COMPLETE_CACHE_TTL_MS = 15 * 1000;
+const dossierCompleteCache = new Map();
 
 const getRoleName = (role) => (typeof role === 'string' ? role : role?.name);
+
+const invalidateDossierGateCache = (userId = null) => {
+    if (userId) {
+        dossierCompleteCache.delete(String(userId));
+    } else {
+        dossierCompleteCache.clear();
+    }
+};
 
 const dossierGate = async (req, res, next) => {
     try {
@@ -34,15 +44,24 @@ const dossierGate = async (req, res, next) => {
             permissions.includes('dossier.bypass_completeness_gate');
         if (hasBypass) return next();
 
+        const userKey = String(user._id);
+        const cached = dossierCompleteCache.get(userKey);
+        if (cached && (Date.now() - cached.cachedAt) < DOSSIER_COMPLETE_CACHE_TTL_MS) {
+            return next();
+        }
+
         // --- Fetch dossier ---
         const profile = await EmployeeProfile.findOne({ user: user._id })
-            .select('personal contact employment hris documentSubmissionStatus documents pendingUpdates +identity.aadhaarNumber +identity.panNumber')
+            .select('personal contact employment hris documentSubmissionStatus documents.title documents.isDeleted documents.verificationStatus pendingUpdates +identity.aadhaarNumber +identity.panNumber')
             .lean();
 
         // If no dossier exists at all, treat as incomplete
         const { isComplete, missingSections, missingFields } = checkDossierCompleteness(profile || {});
 
-        if (isComplete) return next();
+        if (isComplete) {
+            dossierCompleteCache.set(userKey, { cachedAt: Date.now() });
+            return next();
+        }
 
         return res.status(403).json({
             code: 'DOSSIER_INCOMPLETE',
@@ -56,4 +75,4 @@ const dossierGate = async (req, res, next) => {
     }
 };
 
-module.exports = { dossierGate };
+module.exports = { dossierGate, invalidateDossierGateCache };
