@@ -204,8 +204,36 @@ const candidateSchema = new mongoose.Schema({
         role: {
             type: String,
             trim: true
+        },
+        fromDate: {
+            type: String,
+            trim: true
+        },
+        toDate: {
+            type: String,
+            trim: true
+        },
+        isCurrent: {
+            type: Boolean,
+            default: false
         }
     }],
+    experienceGaps: [{
+        fromDate: { type: String, trim: true },
+        toDate: { type: String, trim: true },
+        durationDays: { type: Number, min: 0 },
+        durationMonths: { type: Number, min: 0 },
+        durationLabel: { type: String, trim: true },
+        previousCompany: { type: String, trim: true },
+        previousRole: { type: String, trim: true },
+        nextCompany: { type: String, trim: true },
+        nextRole: { type: String, trim: true },
+        explanation: { type: String, trim: true, maxlength: 1000 }
+    }],
+    hasExperienceGap: {
+        type: Boolean,
+        default: false
+    },
     mustHaveSkills: [{
         skill: { type: String },
         experience: { type: Number, min: 0 }

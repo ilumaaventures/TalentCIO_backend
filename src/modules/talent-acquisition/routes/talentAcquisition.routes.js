@@ -514,6 +514,18 @@ router.post('/public-applications/:appId/transfer', protect, authorizeAny(['ta.c
             remark: app.coverNote || '',
             totalExperience: app.totalExperienceYears || 0,
             currentCompany: app.currentCompany || '',
+            pastExperience: Array.isArray(app.workExperience) && app.workExperience.length > 0
+                ? app.workExperience.map((item) => ({
+                    companyName: item.companyName,
+                    role: item.role || item.jobTitle || '',
+                    fromDate: item.fromDate || '',
+                    toDate: item.toDate || '',
+                    isCurrent: Boolean(item.isCurrent),
+                    ...(item.experienceYears !== undefined ? { experienceYears: item.experienceYears } : {})
+                }))
+                : undefined,
+            experienceGaps: Array.isArray(app.experienceGaps) && app.experienceGaps.length > 0 ? app.experienceGaps : undefined,
+            hasExperienceGap: Boolean(app.hasExperienceGap),
             mustHaveSkills: Array.isArray(app.mustHaveSkills) && app.mustHaveSkills.length > 0 ? app.mustHaveSkills : undefined,
             status: 'Total Sourced',
             profileShared: false,
@@ -764,6 +776,18 @@ router.post('/hiring-request/:id/public-applications/:appId/transfer', protect, 
             remark: app.coverNote || '',
             totalExperience: app.totalExperienceYears || 0,
             currentCompany: app.currentCompany || '',
+            pastExperience: Array.isArray(app.workExperience) && app.workExperience.length > 0
+                ? app.workExperience.map((item) => ({
+                    companyName: item.companyName,
+                    role: item.role || item.jobTitle || '',
+                    fromDate: item.fromDate || '',
+                    toDate: item.toDate || '',
+                    isCurrent: Boolean(item.isCurrent),
+                    ...(item.experienceYears !== undefined ? { experienceYears: item.experienceYears } : {})
+                }))
+                : undefined,
+            experienceGaps: Array.isArray(app.experienceGaps) && app.experienceGaps.length > 0 ? app.experienceGaps : undefined,
+            hasExperienceGap: Boolean(app.hasExperienceGap),
             mustHaveSkills: Array.isArray(app.mustHaveSkills) && app.mustHaveSkills.length > 0 ? app.mustHaveSkills : undefined,
             status: 'Total Sourced',
             profileShared: false,

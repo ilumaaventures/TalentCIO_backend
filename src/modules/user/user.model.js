@@ -27,6 +27,10 @@ const userSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
+    isPulledByCalledBy: {
+        type: Boolean,
+        default: false
+    },
     department: String,
     departmentRef: {
         type: mongoose.Schema.Types.ObjectId,
@@ -136,6 +140,7 @@ const userSchema = new mongoose.Schema({
 
 userSchema.index({ companyId: 1, isActive: 1 });
 userSchema.index({ companyId: 1, isInterviewer: 1 });
+userSchema.index({ companyId: 1, isPulledByCalledBy: 1 });
 userSchema.index({ companyId: 1, roles: 1, isActive: 1 });
 userSchema.index({ companyId: 1, department: 1 });
 userSchema.index({ companyId: 1, reportingManagers: 1 });

@@ -35,6 +35,34 @@ const publicApplicationSchema = new mongoose.Schema({
         skill: { type: String, trim: true },
         experience: { type: Number, min: 0 }
     }],
+    workExperience: [{
+        companyName: { type: String, trim: true },
+        role: { type: String, trim: true },
+        jobTitle: { type: String, trim: true },
+        fromDate: { type: String, trim: true },
+        toDate: { type: String, trim: true },
+        startMonth: { type: Number, min: 1, max: 12 },
+        startYear: { type: Number },
+        endMonth: { type: Number, min: 1, max: 12 },
+        endYear: { type: Number },
+        isCurrent: { type: Boolean, default: false },
+        experienceYears: { type: Number, min: 0 }
+    }],
+    experienceGaps: [{
+        fromDate: { type: String, trim: true },
+        toDate: { type: String, trim: true },
+        durationDays: { type: Number, min: 0 },
+        durationMonths: { type: Number, min: 0 },
+        durationLabel: { type: String, trim: true },
+        previousCompany: { type: String, trim: true },
+        previousRole: { type: String, trim: true },
+        nextCompany: { type: String, trim: true },
+        nextRole: { type: String, trim: true },
+        explanation: { type: String, trim: true, maxlength: 1000 }
+    }],
+    hasExperienceGap: { type: Boolean, default: false },
+    declarationAccepted: { type: Boolean, default: false },
+    declarationAcceptedAt: { type: Date },
     coverNote: { type: String, trim: true, maxlength: 1000 },
 
     resumeUrl: { type: String, required: true },
