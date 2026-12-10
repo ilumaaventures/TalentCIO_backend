@@ -5,6 +5,7 @@ const User = require('../user/user.model');
 const Role = require('../user/role.model');
 const { invalidateTenantCache } = require('../../common/middleware/tenantMiddleware');
 const { invalidateAuthUserCache } = require('../../common/middleware/authMiddleware');
+const { invalidatePublicCompanyCache } = require('../auth/public.controller');
 const Permission = require('../user/permission.model');
 const ActivityLog = require('../system/activityLog.model');
 const Attendance = require('../attendance/model/attendance.model');
@@ -624,6 +625,7 @@ const updateCompany = async (req, res) => {
 
         await company.save();
         invalidateTenantCache(company.subdomain);
+        invalidatePublicCompanyCache();
         if (req.body.enabledModules !== undefined) {
             const { clearAllAuthUserCache } = require('../../common/middleware/authMiddleware');
             clearAllAuthUserCache();
@@ -938,6 +940,7 @@ const toggleCompanyStatus = async (req, res) => {
         company.status = status || (company.status === 'Active' ? 'Suspended' : 'Active');
         await company.save();
         invalidateTenantCache(company.subdomain);
+        invalidatePublicCompanyCache();
         await logActivity('COMPANY_STATUS_CHANGED', 'Company', company._id, req.superAdmin, company._id, { status: company.status });
         res.json({ status: company.status, message: `Company ${company.status === 'Active' ? 'enabled' : 'suspended'}` });
     } catch (err) {
@@ -951,6 +954,7 @@ const deleteCompany = async (req, res) => {
         const company = await Company.findByIdAndDelete(req.params.id);
         if (!company) return res.status(404).json({ message: 'Company not found' });
         invalidateTenantCache(company.subdomain);
+        invalidatePublicCompanyCache();
         await logActivity('COMPANY_DELETED', 'Company', company._id, req.superAdmin, null, { name: company.name });
         res.json({ message: 'Company deleted' });
     } catch (err) {

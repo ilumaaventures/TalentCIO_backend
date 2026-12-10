@@ -219,6 +219,7 @@ const sendEmail = async ({
             }
 
             const response = await axios.post('https://api.brevo.com/v3/smtp/email', payload, {
+                timeout: 5000,
                 headers: {
                     'api-key': apiKey,
                     'Content-Type': 'application/json'

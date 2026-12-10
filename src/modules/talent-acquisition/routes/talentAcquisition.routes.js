@@ -12,6 +12,7 @@ const taAccessSettingsController = require('../controllers/taAccessSettingsContr
 const taController = {
     createHiringRequest: hiringRequestController.createHiringRequest,
     getHiringRequests: hiringRequestController.getHiringRequests,
+    getHiringRequestOptions: hiringRequestController.getHiringRequestOptions,
     getHiringRequestPhases: hiringRequestController.getHiringRequestPhases,
     getHiringRequestById: hiringRequestController.getHiringRequestById,
     updateHiringRequest: hiringRequestController.updateHiringRequest,
@@ -203,75 +204,76 @@ router.use(protect);
 router.use(requireModule('talentAcquisition'));
 
 // Hiring Requests
-router.post('/hiring-request', protect, authorizeAny(['ta.requisition.create', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.create']), taController.createHiringRequest);
-router.get('/hiring-request', protect, taController.getHiringRequests);
-router.get('/hiring-requests/:id/phases', protect, taController.getHiringRequestPhases);
-router.get('/hiring-request/:id', protect, taController.getHiringRequestById);
-router.put('/hiring-request/:id', protect, authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit']), taController.updateHiringRequest);
-router.patch('/hiring-request/:id/client-visibility', protect, authorizeAny(['ta.manage', 'ta.client.visibility.configure', 'ta.requisition.update', 'ta.requisition.manage.all']), taController.updateHiringRequest);
-router.delete('/hiring-request/:id', protect, authorizeAny(['ta.requisition.delete', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.delete']), taController.deleteHiringRequest);
-router.patch('/hiring-request/:id/approve', protect, authorizeHiringRequestApproval, taController.approveHiringRequest);
-router.patch('/hiring-request/:id/reject', protect, authorizeHiringRequestApproval, taController.rejectHiringRequest);
-router.patch('/hiring-request/:id/close', protect, authorizeAny(['ta.manage', 'ta.hiring_request.manage']), taController.closeHiringRequest);
-router.post('/hiring-request/:id/share', protect, authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.shareHiringRequest);
-router.get('/hiring-request/:id/shares', protect, taController.getHiringRequestShares);
-router.delete('/hiring-request/:id/share/:targetCompanyId', protect, authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.removeHiringRequestShare);
-router.put('/hiring-request/:id/share/:targetCompanyId', protect, authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.updateHiringRequestShare);
-router.put('/hiring-request/:id/sharing-settings', protect, authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.updateHiringRequestSharingSettings);
-router.get('/shared-requests/pending', protect, taController.getPendingSharedRequests);
-router.post('/hiring-request/:id/respond-share', protect, authorizeAny(['ta.requisition.create', 'ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage', 'ta.hiring_request.manage']), taController.respondToSharedRequest);
-router.get('/hiring-request/:id/previous-candidates', protect, taController.getPreviousCandidates);
-router.post('/hiring-request/transfer-candidate/:candidateId', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), taController.transferCandidate);
-router.patch('/hiring-request/:targetRequisitionId/transfer-candidate/:candidateId', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), taController.transferCandidateToRequisition);
-router.post('/transfer-candidates-bulk', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), taController.transferCandidatesBulk);
-router.post('/hiring-request/:id/send-mass-mail', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), uploadMassMailAttachments.array('attachments', 10), taController.sendMassMail);
-router.post('/send-mass-mail-bulk', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), uploadMassMailAttachments.array('attachments', 10), taController.sendMassMailBulk);
+router.post('/hiring-request', authorizeAny(['ta.requisition.create', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.create']), taController.createHiringRequest);
+router.get('/hiring-request', taController.getHiringRequests);
+router.get('/hiring-request/options', taController.getHiringRequestOptions);
+router.get('/hiring-requests/:id/phases', taController.getHiringRequestPhases);
+router.get('/hiring-request/:id', taController.getHiringRequestById);
+router.put('/hiring-request/:id', authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit']), taController.updateHiringRequest);
+router.patch('/hiring-request/:id/client-visibility', authorizeAny(['ta.manage', 'ta.client.visibility.configure', 'ta.requisition.update', 'ta.requisition.manage.all']), taController.updateHiringRequest);
+router.delete('/hiring-request/:id', authorizeAny(['ta.requisition.delete', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.delete']), taController.deleteHiringRequest);
+router.patch('/hiring-request/:id/approve', authorizeHiringRequestApproval, taController.approveHiringRequest);
+router.patch('/hiring-request/:id/reject', authorizeHiringRequestApproval, taController.rejectHiringRequest);
+router.patch('/hiring-request/:id/close', authorizeAny(['ta.manage', 'ta.hiring_request.manage']), taController.closeHiringRequest);
+router.post('/hiring-request/:id/share', authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.shareHiringRequest);
+router.get('/hiring-request/:id/shares', taController.getHiringRequestShares);
+router.delete('/hiring-request/:id/share/:targetCompanyId', authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.removeHiringRequestShare);
+router.put('/hiring-request/:id/share/:targetCompanyId', authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.updateHiringRequestShare);
+router.put('/hiring-request/:id/sharing-settings', authorizeAny(['ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage']), taController.updateHiringRequestSharingSettings);
+router.get('/shared-requests/pending', taController.getPendingSharedRequests);
+router.post('/hiring-request/:id/respond-share', authorizeAny(['ta.requisition.create', 'ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage', 'ta.hiring_request.manage']), taController.respondToSharedRequest);
+router.get('/hiring-request/:id/previous-candidates', taController.getPreviousCandidates);
+router.post('/hiring-request/transfer-candidate/:candidateId', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), taController.transferCandidate);
+router.patch('/hiring-request/:targetRequisitionId/transfer-candidate/:candidateId', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), taController.transferCandidateToRequisition);
+router.post('/transfer-candidates-bulk', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), taController.transferCandidatesBulk);
+router.post('/hiring-request/:id/send-mass-mail', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), uploadMassMailAttachments.array('attachments', 10), taController.sendMassMail);
+router.post('/send-mass-mail-bulk', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), uploadMassMailAttachments.array('attachments', 10), taController.sendMassMailBulk);
 
 // Share with Client (Phase 2 Only)
 const {
     shareCandidateAttachmentUpload,
     shareCandidateWithClient
 } = require('../controllers/taMailController/shareCandidateController');
-router.post('/candidate/:candidateId/share-with-client', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), shareCandidateAttachmentUpload.array('attachments', 10), shareCandidateWithClient);
-router.post('/candidates/:candidateId/share-with-client', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), shareCandidateAttachmentUpload.array('attachments', 10), shareCandidateWithClient);
-router.post('/hiring-request/:hiringRequestId/candidate/:candidateId/share-with-client', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), shareCandidateAttachmentUpload.array('attachments', 10), shareCandidateWithClient);
+router.post('/candidate/:candidateId/share-with-client', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), shareCandidateAttachmentUpload.array('attachments', 10), shareCandidateWithClient);
+router.post('/candidates/:candidateId/share-with-client', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), shareCandidateAttachmentUpload.array('attachments', 10), shareCandidateWithClient);
+router.post('/hiring-request/:hiringRequestId/candidate/:candidateId/share-with-client', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.mass_mail', 'ta.edit']), shareCandidateAttachmentUpload.array('attachments', 10), shareCandidateWithClient);
 
-router.get('/email-history', protect, authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.getTAEmailHistory);
-router.get('/email-history/:id', protect, authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.getTAEmailHistoryById);
-router.get('/email-history/:id/attachment/:attachmentIndex', protect, authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.downloadTAEmailAttachment);
-router.post('/email-history/bulk-resend', protect, authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.resendTAEmailBulk);
-router.post('/email-history/:id/resend', protect, authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.resendTAEmail);
+router.get('/email-history', authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.getTAEmailHistory);
+router.get('/email-history/:id', authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.getTAEmailHistoryById);
+router.get('/email-history/:id/attachment/:attachmentIndex', authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.downloadTAEmailAttachment);
+router.post('/email-history/bulk-resend', authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.resendTAEmailBulk);
+router.post('/email-history/:id/resend', authorizeAny(['ta.view', 'ta.manage', 'ta.candidate.manage.all', 'ta.candidate.manage.assigned', 'ta.mass_mail', 'ta.edit']), taController.resendTAEmail);
 
 // Analytics
-router.get('/analytics/global', protect, requireTAAnalyticsAccess, taController.getGlobalAnalytics);
-router.get('/analytics/client/:clientName', protect, requireTAAnalyticsAccess, taController.getClientAnalytics);
-router.get('/analytics/interviews', protect, requireTAAnalyticsAccess, taController.getInterviewAnalytics);
+router.get('/analytics/global', requireTAAnalyticsAccess, taController.getGlobalAnalytics);
+router.get('/analytics/client/:clientName', requireTAAnalyticsAccess, taController.getClientAnalytics);
+router.get('/analytics/interviews', requireTAAnalyticsAccess, taController.getInterviewAnalytics);
 
 // Clients list for TA
-router.get('/clients', protect, taController.getTAClients);
-router.put('/clients/status', protect, taController.updateClientStatus);
+router.get('/clients', taController.getTAClients);
+router.put('/clients/status', taController.updateClientStatus);
 
 // Client portal user management for TA clients
-router.get('/clients/:clientId/users', protect, authorizeAny(taClientViewPermissions), agencyClientController.getClientUsers);
-router.get('/clients/:clientId/shared-summary', protect, authorizeAny(taClientViewPermissions), agencyClientController.getClientSharedAccessSummary);
-router.post('/clients/:clientId/users/invite', protect, authorizeAny(taClientManagePermissions), agencyClientController.inviteClientUser);
-router.post('/clients/:clientId/invite-user', protect, authorizeAny(taClientManagePermissions), agencyClientController.inviteClientUser);
-router.put('/clients/:clientId/users/:userId', protect, authorizeAny(taClientManagePermissions), agencyClientController.updateClientUser);
-router.patch('/clients/:clientId/users/:userId', protect, authorizeAny(taClientManagePermissions), agencyClientController.updateClientUser);
-router.delete('/clients/:clientId/users/:userId', protect, authorizeAny(taClientManagePermissions), agencyClientController.deleteClientUser);
-router.post('/clients/:clientId/users/:userId/resend-invite', protect, authorizeAny(taClientManagePermissions), agencyClientController.resendInvite);
+router.get('/clients/:clientId/users', authorizeAny(taClientViewPermissions), agencyClientController.getClientUsers);
+router.get('/clients/:clientId/shared-summary', authorizeAny(taClientViewPermissions), agencyClientController.getClientSharedAccessSummary);
+router.post('/clients/:clientId/users/invite', authorizeAny(taClientManagePermissions), agencyClientController.inviteClientUser);
+router.post('/clients/:clientId/invite-user', authorizeAny(taClientManagePermissions), agencyClientController.inviteClientUser);
+router.put('/clients/:clientId/users/:userId', authorizeAny(taClientManagePermissions), agencyClientController.updateClientUser);
+router.patch('/clients/:clientId/users/:userId', authorizeAny(taClientManagePermissions), agencyClientController.updateClientUser);
+router.delete('/clients/:clientId/users/:userId', authorizeAny(taClientManagePermissions), agencyClientController.deleteClientUser);
+router.post('/clients/:clientId/users/:userId/resend-invite', authorizeAny(taClientManagePermissions), agencyClientController.resendInvite);
 
 // TA access settings
-router.get('/settings/access/overview', protect, authorizeAny(taAccessSettingsViewPermissions), taAccessSettingsController.getOverview);
-router.put('/settings/access/roles/:roleId', protect, authorizeAny(taAccessSettingsEditPermissions), taAccessSettingsController.updateRolePermissions);
-router.put('/settings/access/requisitions/:id', protect, authorizeAny(taAccessSettingsEditPermissions), taAccessSettingsController.updateRequisitionAccess);
-router.put('/settings/access/users/:userId/clients', protect, authorizeAny(taAccessSettingsEditPermissions), taAccessSettingsController.updateUserClientAssignments);
-router.put('/settings/access/clients/assignments', protect, authorizeAny(taAccessSettingsEditPermissions), taAccessSettingsController.updateClientUserAssignments);
+router.get('/settings/access/overview', authorizeAny(taAccessSettingsViewPermissions), taAccessSettingsController.getOverview);
+router.put('/settings/access/roles/:roleId', authorizeAny(taAccessSettingsEditPermissions), taAccessSettingsController.updateRolePermissions);
+router.put('/settings/access/requisitions/:id', authorizeAny(taAccessSettingsEditPermissions), taAccessSettingsController.updateRequisitionAccess);
+router.put('/settings/access/users/:userId/clients', authorizeAny(taAccessSettingsEditPermissions), taAccessSettingsController.updateUserClientAssignments);
+router.put('/settings/access/clients/assignments', authorizeAny(taAccessSettingsEditPermissions), taAccessSettingsController.updateClientUserAssignments);
 
 // File Uploads
-router.post('/hiring-request/upload-jd', protect, upload.single('jdFile'), taController.uploadJDFile);
+router.post('/hiring-request/upload-jd', upload.single('jdFile'), taController.uploadJDFile);
 
-router.get('/public-applications', protect, async (req, res) => {
+router.get('/public-applications', async (req, res) => {
     try {
         const canViewUnlisted = await getCanViewUnlistedApplications(req);
 
@@ -368,7 +370,7 @@ router.get('/public-applications', protect, async (req, res) => {
     }
 });
 
-router.patch('/public-applications/:appId/review', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.make_decision', 'ta.candidate.edit', 'ta.edit']), async (req, res) => {
+router.patch('/public-applications/:appId/review', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.make_decision', 'ta.candidate.edit', 'ta.edit']), async (req, res) => {
     try {
         const { reviewStatus, reviewNote } = req.body;
         const validStatuses = ['Pending Review', 'Shortlisted', 'Rejected'];
@@ -413,7 +415,7 @@ router.patch('/public-applications/:appId/review', protect, authorizeAny(['ta.ca
     }
 });
 
-router.post('/public-applications/:appId/transfer', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), async (req, res) => {
+router.post('/public-applications/:appId/transfer', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), async (req, res) => {
     try {
         const canViewUnlisted = await getCanViewUnlistedApplications(req);
         const appQuery = {
@@ -562,7 +564,7 @@ router.post('/public-applications/:appId/transfer', protect, authorizeAny(['ta.c
     }
 });
 
-router.get('/hiring-request/:id/public-applications', protect, async (req, res) => {
+router.get('/hiring-request/:id/public-applications', async (req, res) => {
     try {
         const hiringRequest = await HiringRequestModel.findOne({
             _id: req.params.id,
@@ -620,7 +622,7 @@ router.get('/hiring-request/:id/public-applications', protect, async (req, res) 
     }
 });
 
-router.patch('/hiring-request/:id/public-applications/:appId/review', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.make_decision', 'ta.candidate.edit', 'ta.edit']), async (req, res) => {
+router.patch('/hiring-request/:id/public-applications/:appId/review', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.make_decision', 'ta.candidate.edit', 'ta.edit']), async (req, res) => {
     try {
         const hiringRequest = await HiringRequestModel.findOne({
             _id: req.params.id,
@@ -672,7 +674,7 @@ router.patch('/hiring-request/:id/public-applications/:appId/review', protect, a
     }
 });
 
-router.post('/hiring-request/:id/public-applications/:appId/transfer', protect, authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), async (req, res) => {
+router.post('/hiring-request/:id/public-applications/:appId/transfer', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), async (req, res) => {
     try {
         const hiringRequest = await HiringRequestModel.findOne({
             _id: req.params.id,
@@ -824,6 +826,6 @@ router.post('/hiring-request/:id/public-applications/:appId/transfer', protect, 
     }
 });
 
-router.patch('/hiring-request/:id/visibility', protect, authorizeAny(['ta.manage', 'ta.config.edit', 'ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all']), taController.toggleJobVisibility);
+router.patch('/hiring-request/:id/visibility', authorizeAny(['ta.manage', 'ta.config.edit', 'ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all']), taController.toggleJobVisibility);
 
 module.exports = router;

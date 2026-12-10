@@ -206,7 +206,9 @@ io.on('connection', (socket) => {
 app.use(express.json({
     limit: '50mb',
     verify: (req, res, buf) => {
-        req.rawBody = buf ? buf.toString('utf8') : '';
+        if (buf && req.originalUrl && req.originalUrl.startsWith('/api/v1/')) {
+            req.rawBody = buf.toString('utf8');
+        }
     }
 }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
@@ -291,8 +293,10 @@ const apiRoutes = require('./src/routes');
 
 const initServer = async () => {
     await connectDB();
-    await cleanupStaleIndexes();
-    await syncPermissions();
+    await Promise.all([
+        cleanupStaleIndexes(),
+        syncPermissions()
+    ]);
     startEscalationCron(io);
     startAutoCheckoutCron();
     startBinAutoPurgeCron();

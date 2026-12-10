@@ -18,6 +18,7 @@ router.get('/plans', publicController.getPublicPlans);
 router.post('/demo-request', publicController.createDemoRequest);
 router.post('/company-login', companyLoginLimiter, publicController.companyLogin);
 router.post('/company-login/exchange', publicController.exchangeHandoffToken);
+router.get('/jobs/count', publicController.getPublicJobsCount);
 router.get('/jobs', publicController.getPublicJobs);
 router.get('/jobs/:id', publicController.getPublicJobById);
 router.get('/resource-gateway/jobs', publicController.getResourceGatewayJobs);

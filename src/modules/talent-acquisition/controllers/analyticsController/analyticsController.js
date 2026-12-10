@@ -22,21 +22,23 @@ exports.getGlobalAnalytics = async (req, res) => {
 
         const allReqIds = allRequisitions.map(r => r._id);
 
-        // 2. Fetch all candidates across accessible requisitions
-        const allCandidates = await Candidate.find({
-            companyId: req.companyId,
-            hiringRequestId: { $in: allReqIds },
-            isDeleted: { $ne: true }
-        })
-            .select('_id candidateName status decision phase2Decision phase3Decision source isPublicApplication uploadedBy profilePulledBy calledBy createdAt updatedAt offerJoiningDate hiringRequestId interviewRounds phase2InterviewStatus currentPhaseStatus currentPhaseName')
-            .populate('uploadedBy', 'firstName lastName')
-            .lean();
-
-        // 3. Fetch all public applications across accessible requisitions
-        const allPublicApps = await PublicApplication.find({
-            companyId: req.companyId,
-            hiringRequestId: { $in: allReqIds }
-        }).lean();
+        // 2 & 3. Fetch candidates and public applications in parallel across accessible requisitions
+        const [allCandidates, allPublicApps] = await Promise.all([
+            Candidate.find({
+                companyId: req.companyId,
+                hiringRequestId: { $in: allReqIds },
+                isDeleted: { $ne: true }
+            })
+                .select('_id candidateName status decision phase2Decision phase3Decision source isPublicApplication uploadedBy profilePulledBy calledBy createdAt updatedAt offerJoiningDate hiringRequestId interviewRounds phase2InterviewStatus currentPhaseStatus currentPhaseName')
+                .populate('uploadedBy', 'firstName lastName')
+                .lean(),
+            PublicApplication.find({
+                companyId: req.companyId,
+                hiringRequestId: { $in: allReqIds }
+            })
+                .select('hiringRequestId reviewStatus createdAt')
+                .lean()
+        ]);
 
         // 4. Generate dynamic filter options for UI dropdowns
         const clientSet = new Set();

@@ -95,6 +95,10 @@ const publicApplicationSchema = new mongoose.Schema({
 publicApplicationSchema.index({ hiringRequestId: 1, email: 1 }, { unique: true, sparse: true });
 publicApplicationSchema.index({ hiringRequestId: 1, reviewStatus: 1 });
 publicApplicationSchema.index({ companyId: 1, createdAt: -1 });
+publicApplicationSchema.index({ companyId: 1, reviewStatus: 1, createdAt: -1 });
+publicApplicationSchema.index({ email: 1, createdAt: -1 });
+publicApplicationSchema.index({ applicantId: 1, createdAt: -1 });
+publicApplicationSchema.index({ mobile: 1 });
 
 publicApplicationSchema.pre('validate', function normalizePublicAppName() {
     if (this.candidateName && (this.isNew || this.isModified('candidateName'))) {

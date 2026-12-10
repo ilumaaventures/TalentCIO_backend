@@ -21,68 +21,94 @@ const ERROR_LOG_PATH = path.join(LOGS_DIR, 'error.log');
 
 const MAX_LOG_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB
 
-const appendToFile = (filePath, content) => {
-    fs.appendFile(filePath, content + '\n', (err) => {
-        if (err) {
-            // Silently absorb write failures to avoid infinite loop crashes or console spam
+const logStreams = new Map();
+
+const getLogEntryState = (filePath) => {
+    let entry = logStreams.get(filePath);
+    if (entry) return entry;
+
+    let initialSize = 0;
+    try {
+        if (fs.existsSync(filePath)) {
+            initialSize = fs.statSync(filePath).size;
         }
+    } catch {
+        initialSize = 0;
+    }
+
+    const stream = fs.createWriteStream(filePath, { flags: 'a', encoding: 'utf8' });
+    stream.on('error', () => {
+        // Silently absorb write failures to avoid infinite loop crashes or console spam
     });
+
+    entry = { stream, size: initialSize, rotating: false };
+    logStreams.set(filePath, entry);
+    return entry;
 };
 
 // Rotate current file into .backup (overwriting previous backup)
-const rotateLogFile = (filePath, callback) => {
+const rotateLogStream = (filePath, entry) => {
+    if (entry.rotating) return;
+    entry.rotating = true;
     const backupPath = filePath + '.backup';
-    fs.unlink(backupPath, () => {
-        // Even if backup doesn't exist, we proceed to rename the current file
-        fs.rename(filePath, backupPath, (renameErr) => {
-            if (renameErr) {
-                // Fallback: if rename fails, truncate the file
-                fs.writeFile(filePath, '', callback);
-            } else {
-                callback();
-            }
+    const oldStream = entry.stream;
+
+    oldStream.end(() => {
+        fs.unlink(backupPath, () => {
+            fs.rename(filePath, backupPath, (renameErr) => {
+                if (renameErr) {
+                    fs.writeFile(filePath, '', () => {
+                        const freshStream = fs.createWriteStream(filePath, { flags: 'a', encoding: 'utf8' });
+                        freshStream.on('error', () => {});
+                        entry.stream = freshStream;
+                        entry.size = 0;
+                        entry.rotating = false;
+                    });
+                } else {
+                    const freshStream = fs.createWriteStream(filePath, { flags: 'a', encoding: 'utf8' });
+                    freshStream.on('error', () => {});
+                    const header = `[LOGGER INFO] Log file rotated. Previous log saved to ${path.basename(filePath)}.backup\n`;
+                    freshStream.write(header);
+                    entry.stream = freshStream;
+                    entry.size = Buffer.byteLength(header);
+                    entry.rotating = false;
+                }
+            });
         });
     });
 };
 
-// Helper to write to files asynchronously in background with a 20MB backup rotation limit
+// Helper to write to files via buffered write stream with a 20MB backup rotation limit
 const writeLogToFile = (filePath, content) => {
     try {
-        fs.stat(filePath, (err, stats) => {
-            if (err) {
-                if (err.code === 'ENOENT') {
-                    appendToFile(filePath, content);
-                }
-                return;
-            }
-
-            if (stats.size > MAX_LOG_SIZE_BYTES) {
-                // Over 20MB: rotate current file to backup, then write to fresh file
-                rotateLogFile(filePath, () => {
-                    appendToFile(filePath, `[LOGGER INFO] Log file rotated. Previous log saved to ${path.basename(filePath)}.backup\n` + content);
-                });
-            } else {
-                appendToFile(filePath, content);
-            }
-        });
+        const entry = getLogEntryState(filePath);
+        const line = content + '\n';
+        entry.size += Buffer.byteLength(line);
+        if (!entry.rotating) {
+            entry.stream.write(line);
+        }
+        if (entry.size > MAX_LOG_SIZE_BYTES && !entry.rotating) {
+            rotateLogStream(filePath, entry);
+        }
     } catch (e) {
         // Safe catch-all
     }
 };
 
+const istDateTimeFormatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+});
+
 const formatTimestamp = () => {
     const d = new Date();
-    // Use Intl.DateTimeFormat to force IST (Asia/Kolkata) timezone formatting
-    const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: 'Asia/Kolkata',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hourCycle: 'h23'
-    }).formatToParts(d);
+    const parts = istDateTimeFormatter.formatToParts(d);
 
     const partMap = {};
     for (const part of parts) {
@@ -225,24 +251,23 @@ const loggerMiddleware = (req, res, next) => {
 
     contextStore.run(store, () => {
         const isExcluded = !shouldLogRequest(req);
+        const buildInboundMessage = () => {
+            const redactedBody = req.body && Object.keys(req.body).length > 0 ? JSON.stringify(redact(req.body)) : null;
+            const queryParams = req.query && Object.keys(req.query).length > 0 ? JSON.stringify(req.query) : null;
+            return `Inbound: ${req.method} ${req.originalUrl} - IP: ${clientIp} - Query: ${queryParams || '{}'} - Body: ${redactedBody || '{}'}`;
+        };
 
-        // Redact request body for logging
-        const redactedBody = req.body && Object.keys(req.body).length > 0 ? JSON.stringify(redact(req.body)) : null;
-        const queryParams = req.query && Object.keys(req.query).length > 0 ? JSON.stringify(req.query) : null;
-
-        const inboundMsg = `Inbound: ${req.method} ${req.originalUrl} - IP: ${clientIp} - Query: ${queryParams || '{}'} - Body: ${redactedBody || '{}'}`;
-
-        // Only log inbound request immediately if it's not excluded
+        // Skip expensive body redaction/serialization for excluded routes unless they fail
         if (!isExcluded) {
-            console.log(inboundMsg);
+            console.log(buildInboundMessage());
         }
 
         res.on('finish', () => {
             const durationMs = Number(process.hrtime.bigint() - start) / 1e6;
 
-            // If the route was excluded but failed, print the cached inbound details first
+            // If the route was excluded but failed, print the inbound details lazily
             if (isExcluded && res.statusCode >= 400) {
-                console.log(inboundMsg);
+                console.log(buildInboundMessage());
             }
 
             // Log outbound request if it's not excluded OR if it failed (status >= 400)

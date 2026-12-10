@@ -199,6 +199,7 @@ const announcementSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 announcementSchema.index({ companyId: 1, status: 1, pinned: -1, publishedAt: -1, createdAt: -1 });
+announcementSchema.index({ companyId: 1, isDeleted: 1, status: 1, pinned: -1, publishedAt: -1, createdAt: -1 });
 announcementSchema.index({ companyId: 1, audienceType: 1, expiresAt: 1, isDeleted: 1 });
 announcementSchema.index({ 'comments.userId': 1 });
 announcementSchema.index({ 'reactions.userId': 1 });

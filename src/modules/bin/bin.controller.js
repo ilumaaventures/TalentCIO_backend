@@ -15,14 +15,29 @@ const User = require('../user/user.model');
 const ENTITY_POPULATE_FIELDS = 'firstName lastName email';
 
 const binSummaryCache = new Map();
-const BIN_SUMMARY_CACHE_TTL_MS = 25000; // 25 seconds
+const BIN_SUMMARY_CACHE_TTL_MS = 60000; // 60 seconds (invalidated immediately on mutations)
+const BIN_QUERY_BATCH_SIZE = 6;
 
 const invalidateBinCache = (companyId) => {
     if (companyId) {
-        binSummaryCache.delete(String(companyId));
+        const key = String(companyId);
+        binSummaryCache.delete(key);
+        binSummaryCache.delete(`summary:${key}`);
     } else {
         binSummaryCache.clear();
     }
+};
+
+const mapWithConcurrency = async (items, limit, worker) => {
+    const results = new Array(items.length);
+    for (let i = 0; i < items.length; i += limit) {
+        const batch = items.slice(i, i + limit);
+        const batchResults = await Promise.all(batch.map((item, offset) => worker(item, i + offset)));
+        for (let j = 0; j < batchResults.length; j += 1) {
+            results[i + j] = batchResults[j];
+        }
+    }
+    return results;
 };
 
 const enforceUserRestorePlanLimit = async (companyId, action, hasConflictingItem) => {
@@ -201,13 +216,39 @@ exports.getBinItems = async (req, res) => {
         }
 
         const companyKey = String(companyId);
-        const cached = binSummaryCache.get(companyKey);
-        if (cached && (Date.now() - cached.cachedAt) < BIN_SUMMARY_CACHE_TTL_MS) {
-            return res.json(cached.data);
+        const summaryOnly = req.query.summaryOnly === 'true';
+        const fullCached = binSummaryCache.get(companyKey);
+        if (fullCached && (Date.now() - fullCached.cachedAt) < BIN_SUMMARY_CACHE_TTL_MS) {
+            if (summaryOnly) {
+                return res.json({ counts: fullCached.data.counts, total: fullCached.data.total });
+            }
+            return res.json(fullCached.data);
+        }
+
+        if (summaryOnly) {
+            const summaryKey = `summary:${companyKey}`;
+            const summaryCached = binSummaryCache.get(summaryKey);
+            if (summaryCached && (Date.now() - summaryCached.cachedAt) < BIN_SUMMARY_CACHE_TTL_MS) {
+                return res.json(summaryCached.data);
+            }
+
+            const keys = getDeletedEntityKeys();
+            const countEntries = await mapWithConcurrency(keys, BIN_QUERY_BATCH_SIZE, async (key) => {
+                const Model = getEntityModel(key);
+                if (!Model) return [key, 0];
+                const count = await Model.countDocuments({ companyId, isDeleted: true });
+                return [key, count];
+            });
+
+            const counts = Object.fromEntries(countEntries);
+            const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+            const summaryData = { counts, total };
+            binSummaryCache.set(summaryKey, { data: summaryData, cachedAt: Date.now() });
+            return res.json(summaryData);
         }
 
         const keys = getDeletedEntityKeys();
-        const groupedEntries = await Promise.all(keys.map(async (key) => {
+        const groupedEntries = await mapWithConcurrency(keys, BIN_QUERY_BATCH_SIZE, async (key) => {
             const Model = getEntityModel(key);
             if (!Model) return [key, { items: [], total: 0 }];
 
@@ -224,7 +265,7 @@ exports.getBinItems = async (req, res) => {
             }
 
             return [key, { items, total }];
-        }));
+        });
 
         const groups = Object.fromEntries(groupedEntries.map(([key, value]) => [key, value.items]));
         const counts = Object.fromEntries(groupedEntries.map(([key, value]) => [key, value.total]));
@@ -232,6 +273,7 @@ exports.getBinItems = async (req, res) => {
 
         const responseData = { groups, counts, total };
         binSummaryCache.set(companyKey, { data: responseData, cachedAt: Date.now() });
+        binSummaryCache.set(`summary:${companyKey}`, { data: { counts, total }, cachedAt: Date.now() });
 
         res.json(responseData);
     } catch (error) {

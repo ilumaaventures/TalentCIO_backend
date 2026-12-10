@@ -3,7 +3,7 @@ const Role = require('./role.model');
 const Permission = require('./permission.model');
 const User = require('./user.model');
 const Company = require('../company/company.model');
-const { validateRoleInheritanceGraph } = require('../../utils/permissionResolver');
+const { validateRoleInheritanceGraph, invalidateRoleGraphCache } = require('../../utils/permissionResolver');
 const { filterPermissionsByEnabledModules } = require('../company/enabledModules');
 
 const LEGACY_HIDDEN_PERMISSION_KEYS = new Set([
@@ -79,6 +79,7 @@ const createRole = async (req, res) => {
             inheritsFrom: validatedParentRoleIds,
             isSystem: false
         });
+        invalidateRoleGraphCache(req.companyId);
         res.status(201).json(role);
     } catch (error) {
         console.error('CREATE ROLE ERROR:', error);
@@ -128,6 +129,7 @@ const updateRole = async (req, res) => {
 
         const { clearAllAuthUserCache } = require('../../common/middleware/authMiddleware');
         clearAllAuthUserCache();
+        invalidateRoleGraphCache(req.companyId);
 
         // Return populated role for the frontend
         const populated = await Role.findById(updatedRole._id)

@@ -116,8 +116,10 @@ const reimbursementSchema = new mongoose.Schema({
 
 // Primary query patterns
 reimbursementSchema.index({ companyId: 1, employee: 1, createdAt: -1 });
+reimbursementSchema.index({ companyId: 1, employee: 1, isDeleted: 1, createdAt: -1 });
 reimbursementSchema.index({ companyId: 1, status: 1, currentLevel: 1 });
 reimbursementSchema.index({ companyId: 1, status: 1, createdAt: -1 });
+reimbursementSchema.index({ companyId: 1, status: 1, employee: 1 });
 
 reimbursementSchema.plugin(softDeletePlugin);
 

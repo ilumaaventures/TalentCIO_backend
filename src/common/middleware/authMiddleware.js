@@ -8,7 +8,9 @@ const { getTokenFromRequest } = require('../../common/utils/sessionCookies');
 // CRIT-2: Increased TTL from 5s → 30s; token version invalidation already handles
 // security-sensitive changes (role changes, password resets, etc.)
 const AUTH_CACHE_TTL_MS = 30_000; // 30 seconds
+const IMPERSONATION_CACHE_TTL_MS = 10_000; // 10 seconds
 const authUserCache = new Map();
+const impersonationSessionCache = new Map();
 
 // MED-2: Secondary index for O(1) cache invalidation by userId
 // Maps userId string → Set of cache keys belonging to that user
@@ -16,8 +18,21 @@ const userIdToCacheKeys = new Map();
 
 const getCacheKey = (userId, tokenVersion) => `${userId}:${tokenVersion || 0}`;
 
-// MED-1: Use structuredClone (native, ~5-10x faster than manual spread)
-const cloneCachedUser = (user) => structuredClone(user);
+// Fast shallow-clone of cached user object + top-level arrays (avoids full deep structuredClone per request)
+const cloneCachedUser = (user) => ({
+    ...user,
+    roles: Array.isArray(user.roles) ? [...user.roles] : [],
+    permissions: Array.isArray(user.permissions) ? [...user.permissions] : [],
+    reportingManagers: Array.isArray(user.reportingManagers) ? [...user.reportingManagers] : []
+});
+
+const invalidateImpersonationCache = (tokenJti = null) => {
+    if (tokenJti) {
+        impersonationSessionCache.delete(String(tokenJti));
+    } else {
+        impersonationSessionCache.clear();
+    }
+};
 
 // MED-2: O(1) cache invalidation — no more full Map scan
 const invalidateAuthUserCache = (userId) => {
@@ -37,7 +52,7 @@ const clearAllAuthUserCache = () => {
 // MED-8: Periodic eviction to prevent unbounded Map growth
 setInterval(() => {
     const now = Date.now();
-    for (const [key, entry] of authUserCache.entries()) {
+        for (const [key, entry] of authUserCache.entries()) {
         if (now - entry.cachedAt > AUTH_CACHE_TTL_MS * 2) {
             authUserCache.delete(key);
             // Clean secondary index
@@ -47,6 +62,11 @@ setInterval(() => {
                 keySet.delete(key);
                 if (keySet.size === 0) userIdToCacheKeys.delete(userId);
             }
+        }
+    }
+    for (const [jti, entry] of impersonationSessionCache.entries()) {
+        if (now - entry.cachedAt > IMPERSONATION_CACHE_TTL_MS * 2) {
+            impersonationSessionCache.delete(jti);
         }
     }
 }, 60_000); // Run every 60 seconds
@@ -72,8 +92,19 @@ const protect = async (req, res, next) => {
             const isImpersonated = Boolean(decoded.imp);
 
             if (isImpersonated) {
-                const session = await ImpersonationSession.findOne({ tokenJti: decoded.imp.jti }).lean();
+                const jti = String(decoded.imp.jti || '');
+                const cachedImp = impersonationSessionCache.get(jti);
+                let session;
+                if (cachedImp && (Date.now() - cachedImp.cachedAt) < IMPERSONATION_CACHE_TTL_MS) {
+                    session = cachedImp.session;
+                } else {
+                    session = await ImpersonationSession.findOne({ tokenJti: decoded.imp.jti }).lean();
+                    if (session) {
+                        impersonationSessionCache.set(jti, { session, cachedAt: Date.now() });
+                    }
+                }
                 if (!session || session.endedAt || (session.expiresAt && new Date(session.expiresAt).getTime() < Date.now())) {
+                    impersonationSessionCache.delete(jti);
                     return res.status(401).json({
                         message: 'Impersonation session expired or ended',
                         code: 'IMPERSONATION_EXPIRED'
@@ -97,18 +128,9 @@ const protect = async (req, res, next) => {
             if (cachedEntry && (Date.now() - cachedEntry.cachedAt) < AUTH_CACHE_TTL_MS) {
                 req.user = cloneCachedUser(cachedEntry.user);
             } else {
-                // CRIT-2: Determine companyId early so both DB queries can run in parallel
-                const effectiveCompanyId = req.companyId || (req.company?._id);
-
-                // CRIT-2: Run User fetch and Company fetch in parallel (was sequential)
-                const [userDoc, companyDoc] = await Promise.all([
-                    User.findById(decoded.id)
-                        .select('firstName lastName email roles reportingManagers companyId tokenVersion joiningDate isActive department workLocation employmentType employeeCode profilePicture profilePictureMetadata createdAt updatedAt attendanceMode attendanceShiftCode taAssignedClients isTotalWorkforce')
-                        .lean(),
-                    effectiveCompanyId
-                        ? null // already have company on req (from tenantMiddleware)
-                        : null // will fetch after we know companyId from userDoc
-                ]);
+                const userDoc = await User.findById(decoded.id)
+                    .select('firstName lastName email roles reportingManagers companyId tokenVersion joiningDate isActive department workLocation employmentType employeeCode profilePicture profilePictureMetadata createdAt updatedAt attendanceMode attendanceShiftCode taAssignedClients isTotalWorkforce')
+                    .lean();
 
                 if (!userDoc) {
                     return res.status(401).json({ message: 'Not authorized, user not found' });
@@ -280,4 +302,11 @@ const blockDuringImpersonation = (req, res, next) => {
     next();
 };
 
-module.exports = { protect, admin, invalidateAuthUserCache, clearAllAuthUserCache, blockDuringImpersonation };
+module.exports = {
+    protect,
+    admin,
+    invalidateAuthUserCache,
+    clearAllAuthUserCache,
+    invalidateImpersonationCache,
+    blockDuringImpersonation
+};

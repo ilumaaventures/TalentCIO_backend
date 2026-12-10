@@ -56,6 +56,9 @@ workLogSchema.index({ companyId: 1, user: 1, date: -1 });
 workLogSchema.index({ companyId: 1, date: 1 });
 workLogSchema.index({ task: 1, companyId: 1, date: -1 });
 workLogSchema.index({ companyId: 1, isDeleted: 1 });
+workLogSchema.index({ discussion: 1, isDeleted: 1 });
+workLogSchema.index({ project: 1, isDeleted: 1 });
+workLogSchema.index({ companyId: 1, discussion: 1 });
 
 workLogSchema.plugin(softDeletePlugin);
 

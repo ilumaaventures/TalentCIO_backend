@@ -35,6 +35,44 @@ const APPLICANT_SAFE_SELECT = '-password -emailOtp -emailOtpExpires -resetOtp -r
 
 const escapeRegex = (value = '') => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const PUBLIC_CACHE_CONTROL = 'public, max-age=60, stale-while-revalidate=300';
+const RG_COMPANIES_CACHE_TTL_MS = 60 * 1000;
+let rgEnabledCompaniesCache = null;
+let rgEnabledCompaniesExpiresAt = 0;
+
+const invalidatePublicCompanyCache = () => {
+    rgEnabledCompaniesCache = null;
+    rgEnabledCompaniesExpiresAt = 0;
+};
+
+exports.invalidatePublicCompanyCache = invalidatePublicCompanyCache;
+
+const getRgEnabledCompanyIds = async () => {
+    const now = Date.now();
+    if (rgEnabledCompaniesCache && now < rgEnabledCompaniesExpiresAt) {
+        return rgEnabledCompaniesCache;
+    }
+    const companies = await Company.find({
+        'settings.careers.enableResourceGatewayPublishing': true
+    })
+        .select('_id')
+        .lean();
+    rgEnabledCompaniesCache = companies.map((company) => company._id);
+    rgEnabledCompaniesExpiresAt = now + RG_COMPANIES_CACHE_TTL_MS;
+    return rgEnabledCompaniesCache;
+};
+
+const stripHtmlExcerpt = (value = '', maxLength = 320) => {
+    const plainText = String(value || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!plainText || plainText.length <= maxLength) {
+        return plainText;
+    }
+    return `${plainText.slice(0, maxLength).trimEnd()}...`;
+};
+
 const parseJsonArrayField = (rawValue) => {
     if (!rawValue) return [];
     if (Array.isArray(rawValue)) return rawValue;
@@ -545,21 +583,40 @@ exports.createDemoRequest = async (req, res) => {
     }
 };
 
+exports.getPublicJobsCount = async (req, res) => {
+    try {
+        const query = buildPublicJobsQuery(req.query);
+        const total = await HiringRequest.countDocuments(query);
+        res.set('Cache-Control', PUBLIC_CACHE_CONTROL);
+        res.json({ total });
+    } catch (error) {
+        console.error('Failed to count public jobs:', error);
+        res.status(500).json({ message: 'Failed to count jobs' });
+    }
+};
+
 exports.getPublicJobs = async (req, res) => {
     try {
         const pageNumber = Math.max(parseInt(req.query.page, 10) || 1, 1);
         const limitNumber = Math.max(parseInt(req.query.limit, 10) || 12, 1);
+        const isSummaryView = req.query.view === 'card' || req.query.summary === 'true';
         const query = buildPublicJobsQuery(req.query);
+        const selectFields = isSummaryView
+            ? 'requestId roleDetails requirements hiringDetails client clientConfidential companyId createdAt publicJobTitle'
+            : 'requestId roleDetails requirements hiringDetails client clientConfidential companyId createdAt publicJobTitle publicJobDescription';
 
-        const total = await HiringRequest.countDocuments(query);
-        const jobs = await HiringRequest.find(query)
-            .select('requestId roleDetails requirements hiringDetails client clientConfidential companyId createdAt publicJobTitle publicJobDescription')
-            .populate('companyId', 'name settings.logo subdomain industry country')
-            .sort({ createdAt: -1 })
-            .skip((pageNumber - 1) * limitNumber)
-            .limit(limitNumber)
-            .lean();
+        const [total, jobs] = await Promise.all([
+            HiringRequest.countDocuments(query),
+            HiringRequest.find(query)
+                .select(selectFields)
+                .populate('companyId', 'name settings.logo subdomain industry country')
+                .sort({ createdAt: -1 })
+                .skip((pageNumber - 1) * limitNumber)
+                .limit(limitNumber)
+                .lean()
+        ]);
 
+        res.set('Cache-Control', PUBLIC_CACHE_CONTROL);
         res.json({
             jobs: jobs.map(maskConfidentialClient),
             total,
@@ -576,22 +633,48 @@ exports.getResourceGatewayJobs = async (req, res) => {
     try {
         const pageNumber = Math.max(parseInt(req.query.page, 10) || 1, 1);
         const limitNumber = Math.max(parseInt(req.query.limit, 10) || 12, 1);
-        const query = buildPublicJobsQuery(req.query, true);
+        const isSummaryView = req.query.summary === 'true';
+        const rgCompanyIds = await getRgEnabledCompanyIds();
 
-        const allEligibleJobs = await HiringRequest.find(query)
-            .select('requestId roleDetails requirements hiringDetails client clientConfidential companyId createdAt publicJobTitle publicJobDescription isResourceGatewayPublic')
-            .populate('companyId', 'name settings.logo subdomain industry country settings.careers')
-            .sort({ createdAt: -1 })
-            .lean();
+        res.set('Cache-Control', PUBLIC_CACHE_CONTROL);
+        if (rgCompanyIds.length === 0) {
+            return res.json({
+                jobs: [],
+                total: 0,
+                page: pageNumber,
+                totalPages: 0
+            });
+        }
 
-        const jobs = allEligibleJobs.filter((job) => isResourceGatewayEnabledForCompany(job.companyId));
-        const total = jobs.length;
-        const paginatedJobs = jobs
-            .slice((pageNumber - 1) * limitNumber, pageNumber * limitNumber)
-            .map(maskConfidentialClient);
+        const query = {
+            ...buildPublicJobsQuery(req.query, true),
+            companyId: { $in: rgCompanyIds }
+        };
+
+        const [total, jobs] = await Promise.all([
+            HiringRequest.countDocuments(query),
+            HiringRequest.find(query)
+                .select('requestId roleDetails requirements hiringDetails client clientConfidential companyId createdAt publicJobTitle publicJobDescription isResourceGatewayPublic')
+                .populate('companyId', 'name settings.logo subdomain industry country')
+                .sort({ createdAt: -1 })
+                .skip((pageNumber - 1) * limitNumber)
+                .limit(limitNumber)
+                .lean()
+        ]);
+
+        const responseJobs = jobs.map((job) => {
+            const masked = maskConfidentialClient(job);
+            if (!isSummaryView || !masked?.publicJobDescription) {
+                return masked;
+            }
+            return {
+                ...masked,
+                publicJobDescription: stripHtmlExcerpt(masked.publicJobDescription, 320)
+            };
+        });
 
         res.json({
-            jobs: paginatedJobs,
+            jobs: responseJobs,
             total,
             page: pageNumber,
             totalPages: Math.ceil(total / limitNumber)
@@ -615,6 +698,7 @@ exports.getPublicJobById = async (req, res) => {
             isPublic: true,
             status: { $in: ['Approved', 'Closed'] }
         })
+            .select('-sharedTenants -analyticsViewers -assignedUsers')
             .populate('companyId', 'name settings.logo subdomain industry country')
             .lean();
 
@@ -622,6 +706,7 @@ exports.getPublicJobById = async (req, res) => {
             return res.status(404).json({ message: 'Job not found or no longer available' });
         }
 
+        res.set('Cache-Control', PUBLIC_CACHE_CONTROL);
         res.json({ job: maskConfidentialClient(job) });
     } catch (error) {
         console.error('Failed to fetch public job:', error);
@@ -642,6 +727,7 @@ exports.getResourceGatewayJobById = async (req, res) => {
             isResourceGatewayPublic: true,
             status: { $in: ['Approved', 'Closed'] }
         })
+            .select('-sharedTenants -analyticsViewers -assignedUsers')
             .populate('companyId', 'name settings.logo subdomain industry country settings.careers')
             .lean();
 
@@ -649,6 +735,7 @@ exports.getResourceGatewayJobById = async (req, res) => {
             return res.status(404).json({ message: 'Job not found or no longer available on Resource Gateway' });
         }
 
+        res.set('Cache-Control', PUBLIC_CACHE_CONTROL);
         res.json({ job: maskConfidentialClient(job) });
     } catch (error) {
         console.error('Failed to fetch Resource Gateway job:', error);
@@ -1287,35 +1374,52 @@ exports.applicantGoogleLogin = async (req, res) => {
             });
             created = true;
         } else {
+            let dirty = false;
+
             if (!applicant.firstName && firstName) {
                 applicant.firstName = firstName;
+                dirty = true;
             }
 
             if (!applicant.lastName && lastName) {
                 applicant.lastName = lastName;
+                dirty = true;
             }
 
             if (!applicant.googleId) {
                 applicant.googleId = googleProfile.googleId;
+                dirty = true;
             }
 
             if (!applicant.profilePhotoUrl && googleProfile.picture) {
                 applicant.profilePhotoUrl = googleProfile.picture;
+                dirty = true;
             }
 
             if (!applicant.isEmailVerified) {
                 applicant.isEmailVerified = true;
+                dirty = true;
             }
 
             if (!applicant.authProvider) {
                 applicant.authProvider = 'local';
+                dirty = true;
             }
 
-            applicant.emailOtp = null;
-            applicant.emailOtpExpires = null;
+            if (applicant.emailOtp !== null || applicant.emailOtpExpires !== null) {
+                applicant.emailOtp = null;
+                applicant.emailOtpExpires = null;
+                dirty = true;
+            }
+
+            if (dirty) {
+                await applicant.save();
+            }
         }
 
-        await applicant.save();
+        if (created) {
+            await applicant.save();
+        }
 
         const token = generateApplicantToken(applicant._id, applicant.tokenVersion);
         res.json({
@@ -1913,6 +2017,7 @@ exports.applicantUploadPhoto = async (req, res) => {
 exports.applicantGetMyApplications = async (req, res) => {
     try {
         const applications = await PublicApplication.find({ email: req.applicant.email })
+            .select('-profileSnapshot')
             .sort({ createdAt: -1 })
             .populate({
                 path: 'hiringRequestId',
@@ -1921,7 +2026,8 @@ exports.applicantGetMyApplications = async (req, res) => {
                     path: 'companyId',
                     select: 'name settings.logo subdomain'
                 }
-            });
+            })
+            .lean();
 
         res.json({ applications });
     } catch (error) {
@@ -1949,10 +2055,10 @@ exports.companyLogin = async (req, res) => {
 
         if (!company) {
             company = await Company.findOne({
-                name: {
-                    $regex: new RegExp(`^${escapeRegex(normalizedIdentifier)}$`, 'i')
-                }
-            }).lean();
+                name: normalizedIdentifier
+            })
+                .collation({ locale: 'en', strength: 2 })
+                .lean();
         }
 
         if (!company?.subdomain) {

@@ -94,31 +94,65 @@ const attachLastApplicationData = async (apps) => {
     const allRelatedApps = await PublicApplication.find({
         $or: orConditions
     })
-    .sort({ createdAt: -1 })
-    .lean();
+        .sort({ createdAt: -1 })
+        .lean();
 
-    const processedApps = appList.map(app => {
+    const byEmail = new Map();
+    const byMobile = new Map();
+    const byDigits = new Map();
+    const pushBucket = (map, key, item) => {
+        if (!key) return;
+        let list = map.get(key);
+        if (!list) {
+            list = [];
+            map.set(key, list);
+        }
+        list.push(item);
+    };
+
+    const indexedApps = allRelatedApps.map((other) => {
+        const entry = {
+            doc: other,
+            idStr: String(other._id),
+            createdAtMs: new Date(other.createdAt).getTime(),
+            email: normalizeEmail(other.email),
+            mobile: normalizeMobile(other.mobile),
+            digits: getMobileDigits(other.mobile)
+        };
+        pushBucket(byEmail, entry.email, entry);
+        pushBucket(byMobile, entry.mobile, entry);
+        if (entry.digits.length >= 7) {
+            pushBucket(byDigits, entry.digits.slice(-10), entry);
+        }
+        return entry;
+    });
+
+    const processedApps = appList.map((app) => {
         const appObj = typeof app.toObject === 'function' ? app.toObject() : { ...app };
+        const appIdStr = String(appObj._id);
         const appEmail = normalizeEmail(appObj.email);
         const appMobile = normalizeMobile(appObj.mobile);
         const appDigits = getMobileDigits(appMobile);
+        const appLast10 = appDigits.length >= 7 ? appDigits.slice(-10) : '';
         const appCreatedAt = new Date(appObj.createdAt || Date.now()).getTime();
 
-        const prevApp = allRelatedApps.find(other => {
-            if (String(other._id) === String(appObj._id)) return false;
-            const otherCreatedAt = new Date(other.createdAt).getTime();
-            if (otherCreatedAt >= appCreatedAt) return false;
+        let prevApp = null;
+        let bestCreatedAt = -Infinity;
+        const scanBucket = (bucket) => {
+            if (!bucket) return;
+            for (const candidate of bucket) {
+                if (candidate.createdAtMs >= appCreatedAt || candidate.idStr === appIdStr) continue;
+                if (candidate.createdAtMs > bestCreatedAt) {
+                    bestCreatedAt = candidate.createdAtMs;
+                    prevApp = candidate.doc;
+                }
+                break; // allRelatedApps is sorted descending by createdAt
+            }
+        };
 
-            const otherEmail = normalizeEmail(other.email);
-            const otherMobile = normalizeMobile(other.mobile);
-            const otherDigits = getMobileDigits(otherMobile);
-
-            const emailMatch = appEmail && otherEmail && appEmail === otherEmail;
-            const mobileMatch = appMobile && otherMobile && appMobile === otherMobile;
-            const digitsMatch = appDigits.length >= 7 && otherDigits.length >= 7 && appDigits.slice(-10) === otherDigits.slice(-10);
-
-            return emailMatch || mobileMatch || digitsMatch;
-        });
+        scanBucket(byEmail.get(appEmail));
+        scanBucket(byMobile.get(appMobile));
+        scanBucket(byDigits.get(appLast10));
 
         if (prevApp) {
             appObj.lastApplicationData = {
