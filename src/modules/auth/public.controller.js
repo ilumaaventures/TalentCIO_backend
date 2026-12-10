@@ -161,6 +161,7 @@ const verifyGoogleCredential = async (idToken) => {
 
 const buildPublicJobsQuery = ({ location, type, department, search }, isResourceGateway = false) => {
     const query = {
+        isDeleted: { $ne: true },
         status: { $in: ['Approved', 'Closed'] },
         $or: [
             { reopenedToId: { $exists: false } },
@@ -810,8 +811,7 @@ exports.applyToJob = async (req, res) => {
             resumeUrl,
             resumePublicId,
             source: (source && String(source).trim())
-                || (req.headers.referer && (req.headers.referer.toLowerCase().includes('resource-gateway') || req.headers.referer.toLowerCase().includes('rg')))
-                || (req.headers.origin && (req.headers.origin.toLowerCase().includes('resource-gateway') || req.headers.origin.toLowerCase().includes('rg')))
+                || (/resource[-_]?gate(?:way)?|\/rg\b/i.test(`${req.headers.referer || ''} ${req.headers.origin || ''}`) ? 'Resource Gateway' : '')
                 || (!job.isPublic && job.isResourceGatewayPublic ? 'Resource Gateway' : 'Public Job Board'),
             profileSnapshot: profileSnapshot || undefined
         });
