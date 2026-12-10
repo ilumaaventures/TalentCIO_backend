@@ -9,6 +9,13 @@ const HandoffToken = require('../auth/handoffToken.model');
 const { HiringRequest } = require('../talent-acquisition/model/hiringRequest.model');
 const PublicApplication = require('../talent-acquisition/model/publicApplication.model');
 const { check3MonthApplicationLock } = require('../talent-acquisition/utils/applicationHistoryUtils');
+const {
+    normalizeExperienceEntries,
+    validateExperienceEntries,
+    detectExperienceGaps,
+    attachGapExplanationsAndValidate,
+    calculateTotalExperienceYearsFromEntries
+} = require('../talent-acquisition/utils/experienceGapUtils');
 const { sendEmail } = require('../../services/emailService');
 const { sendEmailForCompany } = require('../../services/companyEmailService');
 const NotificationService = require('../../services/notificationService');
@@ -27,6 +34,63 @@ const generateApplicantToken = (id, tokenVersion = 0) =>
 const APPLICANT_SAFE_SELECT = '-password -emailOtp -emailOtpExpires -resetOtp -resetOtpExpires -tokenVersion';
 
 const escapeRegex = (value = '') => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const parseJsonArrayField = (rawValue) => {
+    if (!rawValue) return [];
+    if (Array.isArray(rawValue)) return rawValue;
+    if (typeof rawValue === 'string') {
+        try {
+            const parsed = JSON.parse(rawValue);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
+    }
+    return [];
+};
+
+const parseAndValidateExperiencePayload = (rawWorkExperience, rawExperienceGaps) => {
+    const parsedWorkExperience = parseJsonArrayField(rawWorkExperience);
+    const parsedExperienceGaps = parseJsonArrayField(rawExperienceGaps);
+    const normalizedWorkExperience = normalizeExperienceEntries(parsedWorkExperience);
+
+    if (normalizedWorkExperience.length === 0) {
+        return {
+            valid: true,
+            workExperience: [],
+            experienceGaps: [],
+            hasExperienceGap: false,
+            derivedTotalYears: undefined,
+            derivedCurrentCompany: undefined
+        };
+    }
+
+    const entriesValidation = validateExperienceEntries(normalizedWorkExperience);
+    if (!entriesValidation.valid) {
+        return { valid: false, message: entriesValidation.message };
+    }
+
+    const detectedGaps = detectExperienceGaps(normalizedWorkExperience);
+    const gapValidation = attachGapExplanationsAndValidate(detectedGaps, parsedExperienceGaps);
+    if (!gapValidation.valid) {
+        return { valid: false, message: gapValidation.message };
+    }
+
+    const sortedByRecency = [...normalizedWorkExperience].sort((a, b) => {
+        if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+        return String(b.toDate || b.fromDate || '').localeCompare(String(a.toDate || a.fromDate || ''));
+    });
+    const currentEntry = sortedByRecency.find((item) => item.isCurrent) || sortedByRecency[0];
+
+    return {
+        valid: true,
+        workExperience: normalizedWorkExperience,
+        experienceGaps: gapValidation.gaps,
+        hasExperienceGap: gapValidation.gaps.length > 0,
+        derivedTotalYears: calculateTotalExperienceYearsFromEntries(normalizedWorkExperience),
+        derivedCurrentCompany: currentEntry?.companyName || undefined
+    };
+};
 
 const splitFullName = (fullName = '') => {
     const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
@@ -625,13 +689,21 @@ exports.applyToJob = async (req, res) => {
             profileResumeUrl,
             profileResumePublicId,
             source,
+            declarationAccepted,
             mustHaveSkills,
+            workExperience: rawWorkExperience,
+            experienceGaps: rawExperienceGaps,
             location,
             nationality
         } = req.body;
 
         if (!candidateName?.trim() || !email?.trim() || !mobile?.trim()) {
             return res.status(400).json({ message: 'Name, email, and mobile are required' });
+        }
+
+        const expResult = parseAndValidateExperiencePayload(rawWorkExperience, rawExperienceGaps);
+        if (!expResult.valid) {
+            return res.status(400).json({ message: expResult.message });
         }
 
         let parsedMustHaveSkills = [];
@@ -702,6 +774,15 @@ exports.applyToJob = async (req, res) => {
                 ...(nationality?.trim() ? { nationality: String(nationality).trim() } : {})
             };
         }
+        if (expResult.workExperience.length > 0) {
+            profileSnapshot = {
+                ...(profileSnapshot || {}),
+                workExperience: expResult.workExperience,
+                experienceGaps: expResult.experienceGaps,
+                hasExperienceGap: expResult.hasExperienceGap,
+                ...(expResult.derivedCurrentCompany ? { currentCompany: expResult.derivedCurrentCompany } : {})
+            };
+        }
 
         const application = new PublicApplication({
             hiringRequestId: job._id,
@@ -712,13 +793,19 @@ exports.applyToJob = async (req, res) => {
             mobile: String(mobile).trim(),
             location: location?.trim() || undefined,
             nationality: nationality?.trim() || undefined,
+            currentCompany: expResult.derivedCurrentCompany || profileSnapshot?.currentCompany || undefined,
             totalExperienceYears: totalExperienceYears !== undefined && totalExperienceYears !== ''
                 ? Number(totalExperienceYears)
-                : (profileSnapshot?.totalExperienceYears ?? undefined),
+                : (expResult.derivedTotalYears ?? profileSnapshot?.totalExperienceYears ?? undefined),
             currentCTC: currentCTC ? Number(currentCTC) : undefined,
             expectedCTC: expectedCTC ? Number(expectedCTC) : undefined,
             noticePeriod: noticePeriod ? Number(noticePeriod) : undefined,
             mustHaveSkills: cleanedMustHaveSkills,
+            workExperience: expResult.workExperience,
+            experienceGaps: expResult.experienceGaps,
+            hasExperienceGap: expResult.hasExperienceGap,
+            declarationAccepted: declarationAccepted === 'true' || declarationAccepted === true,
+            ...(declarationAccepted === 'true' || declarationAccepted === true ? { declarationAcceptedAt: new Date() } : {}),
             coverNote: coverNote?.trim() || '',
             resumeUrl,
             resumePublicId,
@@ -758,6 +845,8 @@ exports.submitGeneralApplication = async (req, res) => {
             preferredLocation,
             location,
             nationality,
+            workExperience: rawWorkExperience,
+            experienceGaps: rawExperienceGaps,
             coverNote,
             useProfileResume,
             profileResumeUrl,
@@ -772,6 +861,11 @@ exports.submitGeneralApplication = async (req, res) => {
 
         if (!candidateName?.trim() || !email?.trim() || !mobile?.trim()) {
             return res.status(400).json({ message: 'Full name, email address, and mobile number are required.' });
+        }
+
+        const expResult = parseAndValidateExperiencePayload(rawWorkExperience, rawExperienceGaps);
+        if (!expResult.valid) {
+            return res.status(400).json({ message: expResult.message });
         }
 
         let resumeUrl = '';
@@ -851,6 +945,15 @@ exports.submitGeneralApplication = async (req, res) => {
                 ...(trimmedNationality ? { nationality: trimmedNationality } : {})
             };
         }
+        if (expResult.workExperience.length > 0) {
+            profileSnapshot = {
+                ...(profileSnapshot || {}),
+                workExperience: expResult.workExperience,
+                experienceGaps: expResult.experienceGaps,
+                hasExperienceGap: expResult.hasExperienceGap,
+                ...(expResult.derivedCurrentCompany ? { currentCompany: expResult.derivedCurrentCompany } : {})
+            };
+        }
 
         const lockCheck = await check3MonthApplicationLock(normalizedEmail, mobile, applicantId, true);
         if (lockCheck.isLocked) {
@@ -872,11 +975,16 @@ exports.submitGeneralApplication = async (req, res) => {
             mobile: String(mobile).trim(),
             location: trimmedLocation || undefined,
             nationality: trimmedNationality || undefined,
-            currentCompany: currentCompany?.trim() || undefined,
-            totalExperienceYears: totalExperienceYears ? Number(totalExperienceYears) : undefined,
+            currentCompany: currentCompany?.trim() || expResult.derivedCurrentCompany || undefined,
+            totalExperienceYears: totalExperienceYears
+                ? Number(totalExperienceYears)
+                : (expResult.derivedTotalYears || undefined),
             currentCTC: currentCTC ? Number(currentCTC) : undefined,
             expectedCTC: expectedCTC ? Number(expectedCTC) : undefined,
             noticePeriod: noticePeriod ? String(noticePeriod).trim() : undefined,
+            workExperience: expResult.workExperience,
+            experienceGaps: expResult.experienceGaps,
+            hasExperienceGap: expResult.hasExperienceGap,
             coverNote: coverNote?.trim() || (preferredLocation ? `Preferred Location: ${preferredLocation}` : ''),
             resumeUrl,
             resumePublicId,
