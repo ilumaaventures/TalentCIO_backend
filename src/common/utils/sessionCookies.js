@@ -70,7 +70,7 @@ const getCookieOptions = (req, maxAgeMs = null) => {
     if (parts.length >= 2) {
         const parentDomain = parts.slice(-2).join('.');
         if (parentDomain !== 'localhost' && !/^\d+\.\d+\.\d+\.\d+$/.test(parentDomain)) {
-            const OWN_ROOT_DOMAINS = ['talentcio.in', 'telentcio.in', 'talentcio.com', 'telentcio.com', 'resourcegateway.in'];
+            const OWN_ROOT_DOMAINS = ['talentcio.in', 'telentcio.in', 'talentcio.com', 'telentcio.com', 'resourcegateway.in', 'resourcegate.in'];
             if (OWN_ROOT_DOMAINS.some(root => parentDomain === root || domainName.endsWith('.' + root))) {
                 options.domain = `.${parentDomain}`;
             }
