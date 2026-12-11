@@ -599,7 +599,7 @@ exports.getHiringRequestOptions = async (req, res) => {
         res.set('Cache-Control', 'private, max-age=30, stale-while-revalidate=30');
         const accessibleQuery = await buildAccessibleHiringRequestQuery(req.companyId, req.user);
         const requests = await HiringRequest.find(accessibleQuery)
-            .select('requestId roleDetails.title roleDetails.department client clientConfidential status isPublic isResourceGatewayPublic companyId createdAt')
+            .select('requestId positionName roleDetails.title roleDetails.department client clientConfidential status isPublic isResourceGatewayPublic companyId createdAt')
             .sort({ createdAt: -1 })
             .limit(500)
             .lean();

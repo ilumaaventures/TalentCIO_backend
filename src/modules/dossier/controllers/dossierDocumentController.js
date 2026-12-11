@@ -12,6 +12,7 @@ const {
 } = require('../utils/dossierHelpers');
 const { getActiveDocuments } = require('../dossierUtils');
 const { logDossierActivity } = require('./dossierHistoryController');
+const { invalidateDossierGateCache } = require('../../../common/middleware/dossierGate');
 
 exports.addDocument = async (req, res) => {
     try {
@@ -118,6 +119,7 @@ exports.addDocument = async (req, res) => {
         }
 
         await profile.save();
+        invalidateDossierGateCache(userId);
         await logDossierActivity({
             action: auditAction,
             performedBy: req.user._id,
@@ -184,6 +186,7 @@ exports.deleteDocument = async (req, res) => {
             profile.hris.status = 'Draft';
         }
         await profile.save();
+        invalidateDossierGateCache(userId);
 
         await logDossierActivity({
             action: 'DELETE_DOCUMENT',
@@ -261,6 +264,7 @@ exports.verifyDocument = async (req, res) => {
         syncDocumentSubmissionStatus(profile);
 
         await profile.save();
+        invalidateDossierGateCache(userId);
 
         await logDossierActivity({
             action: status === 'Verified' ? 'VERIFY_DOCUMENT' : 'REJECT_DOCUMENT',
@@ -325,6 +329,7 @@ exports.revokeDocumentVerification = async (req, res) => {
         syncDocumentSubmissionStatus(profile);
 
         await profile.save();
+        invalidateDossierGateCache(userId);
 
         await logDossierActivity({
             action: 'REVOKE_DOCUMENT_VERIFICATION',
@@ -392,6 +397,7 @@ exports.verifyAllDocuments = async (req, res) => {
             syncDocumentSubmissionStatus(profile);
 
             await profile.save();
+        invalidateDossierGateCache(userId);
 
             await logDossierActivity({
                 action: 'VERIFY_ALL_DOCUMENTS',
@@ -449,6 +455,7 @@ exports.submitDocuments = async (req, res) => {
         profile.documentSubmissionStatus = allVerified ? 'Approved' : 'Submitted';
 
         await profile.save();
+        invalidateDossierGateCache(userId);
 
         await logDossierActivity({
             action: 'SUBMIT_DOCUMENTS',
