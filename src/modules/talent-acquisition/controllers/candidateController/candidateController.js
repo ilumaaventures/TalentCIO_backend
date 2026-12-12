@@ -469,68 +469,83 @@ exports.transferCandidatesBulk = async (req, res) => {
             failed: []
         };
 
+        let publicAppsTransferred = 0;
+        if (shouldCreatePublicApps) {
+            const linkedPubAppIds = sourceCandidates.map((c) => c.publicApplicationId).filter(Boolean);
+            const accessibleSourceReqIds = [...sourceReqMap.keys()];
+            const pubAppQuery = {
+                $or: [
+                    ...(accessibleSourceReqIds.length ? [{ hiringRequestId: { $in: accessibleSourceReqIds } }] : []),
+                    ...(linkedPubAppIds.length ? [{ _id: { $in: linkedPubAppIds } }] : [])
+                ]
+            };
+            if (pubAppQuery.$or.length > 0) {
+                const sourcePublicApps = await PublicApplication.find(pubAppQuery).lean();
+                const targetFilter = targetRequisitionId
+                    ? { hiringRequestId: targetRequisitionId }
+                    : { companyId: req.companyId, hiringRequestId: null };
+                const existingTargetApps = await PublicApplication.find(targetFilter).select('email').lean();
+                const existingEmails = new Set(existingTargetApps.map((a) => String(a.email || '').trim().toLowerCase()).filter(Boolean));
+
+                for (const app of sourcePublicApps) {
+                    const emailKey = String(app.email || '').trim().toLowerCase();
+                    if (!emailKey || existingEmails.has(emailKey)) continue;
+                    existingEmails.add(emailKey);
+                    await PublicApplication.create({
+                        companyId: req.companyId,
+                        hiringRequestId: targetRequisitionId || undefined,
+                        desiredPosition: targetReq?.roleDetails?.title || app.desiredPosition || '',
+                        applicantId: app.applicantId || undefined,
+                        candidateName: app.candidateName,
+                        email: emailKey,
+                        mobile: app.mobile || 'N/A',
+                        location: app.location || '',
+                        nationality: app.nationality || '',
+                        currentCompany: app.currentCompany || '',
+                        totalExperienceYears: app.totalExperienceYears,
+                        currentCTC: app.currentCTC,
+                        expectedCTC: app.expectedCTC,
+                        noticePeriod: app.noticePeriod,
+                        mustHaveSkills: Array.isArray(app.mustHaveSkills) ? app.mustHaveSkills : [],
+                        workExperience: Array.isArray(app.workExperience) ? app.workExperience : [],
+                        experienceGaps: Array.isArray(app.experienceGaps) ? app.experienceGaps : [],
+                        hasExperienceGap: Boolean(app.hasExperienceGap),
+                        declarationAccepted: Boolean(app.declarationAccepted),
+                        declarationAcceptedAt: app.declarationAcceptedAt || undefined,
+                        coverNote: app.coverNote || '',
+                        resumeUrl: app.resumeUrl || 'N/A',
+                        resumePublicId: app.resumePublicId || `transferred_${app._id}`,
+                        profileSnapshot: app.profileSnapshot || null,
+                        reviewStatus: app.reviewStatus === 'Transferred' ? 'Pending Review' : (app.reviewStatus || 'Pending Review'),
+                        source: app.source || 'Public Job Board'
+                    }).catch((pubErr) => {
+                        if (pubErr?.code !== 11000) throw pubErr;
+                    });
+                    publicAppsTransferred += 1;
+                }
+            }
+        }
+
+        if (!targetRequisitionId) {
+            return res.status(200).json({
+                message: `Transferred ${publicAppsTransferred} public application(s)`,
+                transferred: publicAppsTransferred,
+                publicAppsTransferred,
+                results
+            });
+        }
+
         for (const candidate of sourceCandidates) {
             try {
                 const candidateEmail = candidate.email ? String(candidate.email).trim().toLowerCase() : '';
                 const candidateMobile = candidate.mobile ? String(candidate.mobile).trim() : '';
-                const sourceReq = sourceReqMap.get(String(candidate.hiringRequestId));
-
-                if (shouldCreatePublicApps) {
-                    const pubEmail = candidateEmail || `${String(candidate._id)}@transferred.local`;
-                    const existingPub = await PublicApplication.findOne({
-                        companyId: req.companyId,
-                        ...(targetRequisitionId ? { hiringRequestId: targetRequisitionId } : { hiringRequestId: null }),
-                        email: pubEmail
-                    }).select('_id').lean();
-
-                    if (!existingPub) {
-                        await PublicApplication.create({
-                            companyId: req.companyId,
-                            hiringRequestId: targetRequisitionId || undefined,
-                            desiredPosition: targetReq?.roleDetails?.title || sourceReq?.roleDetails?.title || '',
-                            candidateName: candidate.candidateName || 'Candidate',
-                            email: pubEmail,
-                            mobile: candidateMobile || 'N/A',
-                            location: candidate.currentLocation || '',
-                            currentCompany: candidate.currentCompany || '',
-                            totalExperienceYears: Number(candidate.totalExperience || 0),
-                            currentCTC: candidate.currentCTC !== undefined && candidate.currentCTC !== '' ? Number(candidate.currentCTC) : undefined,
-                            expectedCTC: candidate.expectedCTC !== undefined && candidate.expectedCTC !== '' ? Number(candidate.expectedCTC) : undefined,
-                            noticePeriod: candidate.noticePeriod !== undefined && candidate.noticePeriod !== '' ? Number(candidate.noticePeriod) : undefined,
-                            mustHaveSkills: Array.isArray(candidate.mustHaveSkills) ? candidate.mustHaveSkills : [],
-                            resumeUrl: candidate.resumeUrl || 'N/A',
-                            resumePublicId: candidate.resumePublicId || `transferred_${candidate._id}`,
-                            reviewStatus: 'Pending Review',
-                            source: 'Transferred'
-                        }).catch((pubErr) => {
-                            if (pubErr?.code !== 11000) throw pubErr;
-                        });
-                    }
-                }
-
-                if (!targetRequisitionId) {
-                    results.transferred.push({
-                        candidateId: candidate._id,
-                        name: candidate.candidateName,
-                        action: 'added_to_public_applications'
-                    });
-                    continue;
-                }
 
                 if (candidate.hiringRequestId.toString() === targetRequisitionId.toString()) {
-                    if (shouldCreatePublicApps) {
-                        results.transferred.push({
-                            candidateId: candidate._id,
-                            name: candidate.candidateName,
-                            action: 'added_to_public_applications'
-                        });
-                    } else {
-                        results.skipped.push({
-                            candidateId: candidate._id,
-                            name: candidate.candidateName,
-                            reason: 'Candidate already belongs to target requisition'
-                        });
-                    }
+                    results.skipped.push({
+                        candidateId: candidate._id,
+                        name: candidate.candidateName,
+                        reason: 'Candidate already belongs to target requisition'
+                    });
                     continue;
                 }
 
@@ -689,6 +704,7 @@ exports.transferCandidatesBulk = async (req, res) => {
                 jobTitle: targetReq.roleDetails?.jobTitle
             },
             transferred: results.transferred.length,
+            publicAppsTransferred,
             newlyTransferred: newCount,
             updated: updatedCount,
             skipped: results.skipped.length,
