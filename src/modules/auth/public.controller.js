@@ -1406,7 +1406,7 @@ exports.applicantGoogleLogin = async (req, res) => {
                 dirty = true;
             }
 
-            if (applicant.emailOtp !== null || applicant.emailOtpExpires !== null) {
+            if (applicant.emailOtp != null || applicant.emailOtpExpires != null) {
                 applicant.emailOtp = null;
                 applicant.emailOtpExpires = null;
                 dirty = true;

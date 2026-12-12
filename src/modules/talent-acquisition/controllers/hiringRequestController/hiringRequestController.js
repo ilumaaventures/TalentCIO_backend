@@ -199,7 +199,13 @@ exports.createHiringRequest = async (req, res) => {
             jobDescription: req.body.jobDescription !== undefined ? req.body.jobDescription : (jdText || ''),
             jobDescriptionFile: req.body.jobDescriptionFile !== undefined ? req.body.jobDescriptionFile : (jdFileUrl || ''),
             publicJobDescription: req.body.publicJobDescription !== undefined ? req.body.publicJobDescription : (req.body.jobDescription || jdText || ''),
-            publicJobTitle: req.body.publicJobTitle || jobTitle
+            publicJobTitle: req.body.publicJobTitle || jobTitle,
+            resumeNotificationSettings: {
+                enabled: Boolean(req.body.resumeNotificationSettings?.enabled),
+                recipientEmail: req.body.resumeNotificationSettings?.enabled
+                    ? String(req.body.resumeNotificationSettings?.recipientEmail || '').trim().toLowerCase()
+                    : ''
+            }
         };
 
         const isSubmit = parseBooleanQueryValue(req.query.submit) ?? true;
@@ -599,7 +605,7 @@ exports.getHiringRequestOptions = async (req, res) => {
         res.set('Cache-Control', 'private, max-age=30, stale-while-revalidate=30');
         const accessibleQuery = await buildAccessibleHiringRequestQuery(req.companyId, req.user);
         const requests = await HiringRequest.find(accessibleQuery)
-            .select('requestId roleDetails.title roleDetails.department client clientConfidential status isPublic isResourceGatewayPublic companyId createdAt')
+            .select('requestId positionName roleDetails.title roleDetails.department client clientConfidential status isPublic isResourceGatewayPublic companyId createdAt')
             .sort({ createdAt: -1 })
             .limit(500)
             .lean();
@@ -859,6 +865,16 @@ exports.updateHiringRequest = async (req, res) => {
             hiringRequest.publicJobTitle = req.body.publicJobTitle;
         } else if (roleDetails?.title) {
             hiringRequest.publicJobTitle = roleDetails.title;
+        }
+
+        if (req.body.resumeNotificationSettings !== undefined) {
+            const enabled = Boolean(req.body.resumeNotificationSettings?.enabled);
+            hiringRequest.resumeNotificationSettings = {
+                enabled,
+                recipientEmail: enabled
+                    ? String(req.body.resumeNotificationSettings?.recipientEmail || '').trim().toLowerCase()
+                    : ''
+            };
         }
 
         if (req.body.clientConfidential !== undefined) {

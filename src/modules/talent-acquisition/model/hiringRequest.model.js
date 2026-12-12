@@ -314,6 +314,18 @@ const HiringRequestSchema = new mongoose.Schema({
             default: false
         }
     },
+    resumeNotificationSettings: {
+        enabled: {
+            type: Boolean,
+            default: false
+        },
+        recipientEmail: {
+            type: String,
+            trim: true,
+            lowercase: true,
+            default: ''
+        }
+    },
     companyId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Company',

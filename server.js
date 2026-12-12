@@ -274,6 +274,7 @@ const startEscalationCron = require('./src/modules/helpdesk/escalation.cron');
 const { startEmployeeRevisionCron } = require('./src/modules/dossier/employeeRevision.cron');
 const startPmsRemindersCron = require('./src/modules/performance/services/pmsReminders.cron');
 const { startPayrollAutoRunCron } = require('./src/modules/payroll/payrollAutoRun.cron');
+const { startAtsAccessExpiryCron } = require('./src/modules/recruitment/crons/atsAccessExpiry.cron');
 
 const startImpersonationCleanup = () => {
     setInterval(async () => {
@@ -304,6 +305,7 @@ const initServer = async () => {
     startEmployeeRevisionCron();
     startPmsRemindersCron(io);
     startPayrollAutoRunCron();
+    startAtsAccessExpiryCron(app);
     startImpersonationCleanup();
 
     server.listen(PORT, () => {

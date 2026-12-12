@@ -191,6 +191,14 @@ const NOTIFICATION_EVENT_DEFINITIONS = [
         supportedChannels: ['email']
     },
     {
+        key: 'ta_resume_added',
+        label: 'Resume / candidate added to requisition',
+        description: 'Select the sender email account used when a requisition has resume-added email notifications enabled.',
+        module: 'Talent Acquisition',
+        defaultChannel: 'email',
+        supportedChannels: ['email']
+    },
+    {
         key: 'hris_submission_received',
         label: 'HRIS submission received',
         description: 'Notify authorized users when an employee submits their HRIS details for approval.',

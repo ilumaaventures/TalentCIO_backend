@@ -1,6 +1,7 @@
 const User = require('../../../user/user.model');
 const Role = require('../../../user/role.model');
 const Permission = require('../../../user/permission.model');
+const { invalidateRoleGraphCache } = require('../../../../utils/permissionResolver');
 const Candidate = require('../../model/candidate.model');
 const { HiringRequest } = require('../../model/hiringRequest.model');
 const {
@@ -393,6 +394,7 @@ exports.updateRolePermissions = async (req, res) => {
         const nonTAPermissionIds = existingPermissionIds.filter((permissionId) => !taPermissionIds.has(permissionId));
         role.permissions = [...new Set([...nonTAPermissionIds, ...selectedPermissionIds])];
         await role.save();
+        invalidateRoleGraphCache(req.companyId);
 
         await User.updateMany(
             { companyId: req.companyId, roles: role._id },
