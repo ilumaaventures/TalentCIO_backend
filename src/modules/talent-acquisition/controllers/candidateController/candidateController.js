@@ -1,5 +1,10 @@
 const { HiringRequest } = require('../../model/hiringRequest.model');
 const Candidate = require('../../model/candidate.model');
+const PublicApplication = require('../../model/publicApplication.model');
+const {
+    canAccessHiringRequest,
+    canViewerAccessCandidateBySegregation
+} = require('../../utils/candidateAccess');
 const mongoose = require('mongoose');
 
 exports.getPreviousCandidates = async (req, res) => {
@@ -264,9 +269,15 @@ exports.transferCandidate = async (req, res) => {
             ? Boolean(req.body.includeInterviewDetails)
             : (req.body?.shareInterviewDetails !== undefined ? Boolean(req.body.shareInterviewDetails) : true);
 
-        const candidate = await Candidate.findOne({ _id: candidateId, companyId: req.companyId });
-        if (!candidate) {
+        const candidate = await Candidate.findById(candidateId);
+        if (!candidate || candidate.isDeleted) {
             return res.status(404).json({ message: 'Candidate not found' });
+        }
+
+        const sourceReq = await HiringRequest.findById(candidate.hiringRequestId)
+            .select('requestId roleDetails client companyId sharedTenants sharingSettings ownership recruitmentTeam assignedUsers createdBy');
+        if (!sourceReq || !canAccessHiringRequest(sourceReq, req.companyId, req.user, { action: 'view', includeShared: true }) || !canViewerAccessCandidateBySegregation(candidate, sourceReq, req.companyId)) {
+            return res.status(403).json({ message: 'Forbidden: You do not have access to this source candidate' });
         }
 
         const targetReq = await HiringRequest.findOne({
@@ -297,11 +308,6 @@ exports.transferCandidate = async (req, res) => {
                 $or: duplicateCandidateConditions
             })
             : null;
-
-        const sourceReq = await HiringRequest.findOne({
-            _id: candidate.hiringRequestId,
-            companyId: req.companyId
-        }).select('requestId roleDetails client');
 
         const candidateData = buildTransferredCandidateData(
             candidate,
@@ -385,11 +391,12 @@ exports.transferCandidateToRequisition = async (req, res) => {
 
 exports.transferCandidatesBulk = async (req, res) => {
     try {
-        let { candidateIds, targetRequisitionId, transfers, includeInterviewDetails } = req.body || {};
+        let { candidateIds, targetRequisitionId, transfers, includeInterviewDetails, transferToPublicApplications } = req.body || {};
 
         const defaultIncludeInterviewDetails = includeInterviewDetails !== undefined
             ? Boolean(includeInterviewDetails)
             : (req.body?.shareInterviewDetails !== undefined ? Boolean(req.body.shareInterviewDetails) : true);
+        const shouldCreatePublicApps = Boolean(transferToPublicApplications);
 
         if (Array.isArray(transfers) && transfers.length > 0) {
             candidateIds = transfers.map(t => t.candidateId || t._id).filter(Boolean);
@@ -400,50 +407,60 @@ exports.transferCandidatesBulk = async (req, res) => {
             return res.status(400).json({ message: 'An array of candidateIds is required' });
         }
 
-        if (!targetRequisitionId) {
-            return res.status(400).json({ message: 'Target hiring request ID is required' });
+        if (!targetRequisitionId && !shouldCreatePublicApps) {
+            return res.status(400).json({ message: 'Target hiring request ID or Public Applications option is required' });
         }
 
-        const targetReq = await HiringRequest.findOne({
-            _id: targetRequisitionId,
-            companyId: req.companyId,
-            status: { $nin: ['Closed', 'Rejected'] }
-        });
+        const targetReq = targetRequisitionId
+            ? await HiringRequest.findOne({
+                _id: targetRequisitionId,
+                companyId: req.companyId,
+                status: { $nin: ['Closed', 'Rejected'] }
+            })
+            : null;
 
-        if (!targetReq) {
+        if (targetRequisitionId && !targetReq) {
             return res.status(404).json({ message: 'Target hiring request not found or is closed' });
         }
 
-        const sourceCandidates = await Candidate.find({
+        const rawSourceCandidates = await Candidate.find({
             _id: { $in: candidateIds },
-            companyId: req.companyId
+            isDeleted: { $ne: true }
+        });
+
+        const sourceReqIds = [...new Set(rawSourceCandidates.map(c => String(c.hiringRequestId)).filter(Boolean))];
+        const sourceReqs = await HiringRequest.find({
+            _id: { $in: sourceReqIds }
+        }).select('requestId roleDetails client companyId sharedTenants sharingSettings ownership recruitmentTeam assignedUsers createdBy');
+
+        const sourceReqMap = new Map();
+        for (const sr of sourceReqs) {
+            if (canAccessHiringRequest(sr, req.companyId, req.user, { action: 'view', includeShared: true })) {
+                sourceReqMap.set(String(sr._id), sr);
+            }
+        }
+
+        const sourceCandidates = rawSourceCandidates.filter((c) => {
+            const sr = sourceReqMap.get(String(c.hiringRequestId));
+            return Boolean(sr && canViewerAccessCandidateBySegregation(c, sr, req.companyId));
         });
 
         if (sourceCandidates.length === 0) {
             return res.status(404).json({ message: 'No valid source candidates found' });
         }
 
-        const targetCandidates = await Candidate.find({
-            hiringRequestId: targetRequisitionId,
-            companyId: req.companyId
-        });
+        const targetCandidates = targetRequisitionId
+            ? await Candidate.find({
+                hiringRequestId: targetRequisitionId,
+                companyId: req.companyId
+            })
+            : [];
 
         const targetCandidatesByEmail = new Map();
         const targetCandidatesByMobile = new Map();
         for (const tc of targetCandidates) {
             if (tc.email) targetCandidatesByEmail.set(String(tc.email).trim().toLowerCase(), tc);
             if (tc.mobile) targetCandidatesByMobile.set(String(tc.mobile).trim(), tc);
-        }
-
-        const sourceReqIds = [...new Set(sourceCandidates.map(c => String(c.hiringRequestId)).filter(Boolean))];
-        const sourceReqs = await HiringRequest.find({
-            _id: { $in: sourceReqIds },
-            companyId: req.companyId
-        }).select('requestId roleDetails client');
-
-        const sourceReqMap = new Map();
-        for (const sr of sourceReqs) {
-            sourceReqMap.set(String(sr._id), sr);
         }
 
         const results = {
@@ -454,17 +471,68 @@ exports.transferCandidatesBulk = async (req, res) => {
 
         for (const candidate of sourceCandidates) {
             try {
-                if (candidate.hiringRequestId.toString() === targetRequisitionId.toString()) {
-                    results.skipped.push({
+                const candidateEmail = candidate.email ? String(candidate.email).trim().toLowerCase() : '';
+                const candidateMobile = candidate.mobile ? String(candidate.mobile).trim() : '';
+                const sourceReq = sourceReqMap.get(String(candidate.hiringRequestId));
+
+                if (shouldCreatePublicApps) {
+                    const pubEmail = candidateEmail || `${String(candidate._id)}@transferred.local`;
+                    const existingPub = await PublicApplication.findOne({
+                        companyId: req.companyId,
+                        ...(targetRequisitionId ? { hiringRequestId: targetRequisitionId } : { hiringRequestId: null }),
+                        email: pubEmail
+                    }).select('_id').lean();
+
+                    if (!existingPub) {
+                        await PublicApplication.create({
+                            companyId: req.companyId,
+                            hiringRequestId: targetRequisitionId || undefined,
+                            desiredPosition: targetReq?.roleDetails?.title || sourceReq?.roleDetails?.title || '',
+                            candidateName: candidate.candidateName || 'Candidate',
+                            email: pubEmail,
+                            mobile: candidateMobile || 'N/A',
+                            location: candidate.currentLocation || '',
+                            currentCompany: candidate.currentCompany || '',
+                            totalExperienceYears: Number(candidate.totalExperience || 0),
+                            currentCTC: candidate.currentCTC !== undefined && candidate.currentCTC !== '' ? Number(candidate.currentCTC) : undefined,
+                            expectedCTC: candidate.expectedCTC !== undefined && candidate.expectedCTC !== '' ? Number(candidate.expectedCTC) : undefined,
+                            noticePeriod: candidate.noticePeriod !== undefined && candidate.noticePeriod !== '' ? Number(candidate.noticePeriod) : undefined,
+                            mustHaveSkills: Array.isArray(candidate.mustHaveSkills) ? candidate.mustHaveSkills : [],
+                            resumeUrl: candidate.resumeUrl || 'N/A',
+                            resumePublicId: candidate.resumePublicId || `transferred_${candidate._id}`,
+                            reviewStatus: 'Pending Review',
+                            source: 'Transferred'
+                        }).catch((pubErr) => {
+                            if (pubErr?.code !== 11000) throw pubErr;
+                        });
+                    }
+                }
+
+                if (!targetRequisitionId) {
+                    results.transferred.push({
                         candidateId: candidate._id,
                         name: candidate.candidateName,
-                        reason: 'Candidate already belongs to target requisition'
+                        action: 'added_to_public_applications'
                     });
                     continue;
                 }
 
-                const candidateEmail = candidate.email ? String(candidate.email).trim().toLowerCase() : '';
-                const candidateMobile = candidate.mobile ? String(candidate.mobile).trim() : '';
+                if (candidate.hiringRequestId.toString() === targetRequisitionId.toString()) {
+                    if (shouldCreatePublicApps) {
+                        results.transferred.push({
+                            candidateId: candidate._id,
+                            name: candidate.candidateName,
+                            action: 'added_to_public_applications'
+                        });
+                    } else {
+                        results.skipped.push({
+                            candidateId: candidate._id,
+                            name: candidate.candidateName,
+                            reason: 'Candidate already belongs to target requisition'
+                        });
+                    }
+                    continue;
+                }
 
                 // Check transfer-level override for includeInterviewDetails
                 let candidateIncludeInterviews = defaultIncludeInterviewDetails;
@@ -479,8 +547,6 @@ exports.transferCandidatesBulk = async (req, res) => {
 
                 const existingTarget = (candidateEmail && targetCandidatesByEmail.get(candidateEmail))
                     || (candidateMobile && targetCandidatesByMobile.get(candidateMobile));
-
-                const sourceReq = sourceReqMap.get(String(candidate.hiringRequestId));
 
                 const candidateData = buildTransferredCandidateData(
                     candidate,
