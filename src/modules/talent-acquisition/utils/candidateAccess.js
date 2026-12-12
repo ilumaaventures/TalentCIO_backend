@@ -5,6 +5,7 @@ const {
     TA_CAPABILITIES,
     buildAccessibleCandidateQueryForCapability,
     canAccessCandidateThroughHiringRequest,
+    canViewerAccessCandidateBySegregation,
     canAccessHiringRequestForCapability,
     isInterviewerOnlyView,
     sanitizeCandidateForInterviewer
@@ -737,6 +738,7 @@ module.exports = {
     ensureCandidateCapability,
     canAccessHiringRequestForCapability,
     canAccessHiringRequest,
+    canViewerAccessCandidateBySegregation,
     isInterviewerOnlyView,
     sanitizeCandidateForInterviewer,
     serializeCandidateForViewer,
