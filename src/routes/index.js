@@ -37,6 +37,8 @@ const offboardingRoutes = require('../modules/offboarding/offboarding.routes');
 const hrEmailRoutes = require('../modules/email/routes/hrEmail.routes');
 const attendanceDocumentRoutes = require('../modules/attendance/attendanceDocument.routes');
 const publicRoutes = require('../modules/auth/public.routes');
+const recruitmentPublicRoutes = require('../modules/recruitment/routes/recruitmentPublic.routes');
+const recruitmentRoutes = require('../modules/recruitment/routes/recruitment.routes');
 const payrollIntegrationRoutes = require('../modules/payroll/payrollIntegration.routes');
 const payrollRoutes = require('../modules/payroll/payroll.routes');
 
@@ -68,6 +70,7 @@ router.use((req, res, next) => {
 });
 
 // Public routes (no tenant/plan checks)
+router.use('/public/recruitment', recruitmentPublicRoutes);
 router.use('/public', publicRoutes);
 
 // Tenant & Plan middleware for tenant routes
@@ -126,6 +129,7 @@ router.use('/ess-documents', essDocumentRoutes);
 router.use('/users', impersonationRoutes);
 router.use('/organization', organizationRoutes);
 router.use('/employees', employeeRevisionRoutes);
+router.use('/recruitment', recruitmentRoutes);
 router.use('/crm', crmRoutes);
 
 // Superadmin routes

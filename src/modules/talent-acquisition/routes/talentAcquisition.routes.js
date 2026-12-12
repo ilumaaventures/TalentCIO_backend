@@ -3,6 +3,7 @@ const { requireModule } = require('../../../common/middleware/moduleGuard');
 const router = express.Router();
 const hiringRequestController = require('../controllers/hiringRequestController/hiringRequestController');
 const candidateController = require('../controllers/candidateController/candidateController');
+const { notifyCandidatesAdded } = require('../controllers/candidateCrudController');
 const analyticsController = require('../controllers/analyticsController/analyticsController');
 const taMailController = require('../controllers/taMailController/taMailController');
 const clientController = require('../controllers/clientController/clientController');
@@ -223,6 +224,7 @@ router.put('/hiring-request/:id/sharing-settings', authorizeAny(['ta.requisition
 router.get('/shared-requests/pending', taController.getPendingSharedRequests);
 router.post('/hiring-request/:id/respond-share', authorizeAny(['ta.requisition.create', 'ta.requisition.update', 'ta.requisition.manage.assigned', 'ta.requisition.manage.all', 'ta.edit', 'ta.manage', 'ta.hiring_request.manage']), taController.respondToSharedRequest);
 router.get('/hiring-request/:id/previous-candidates', taController.getPreviousCandidates);
+router.post('/hiring-request/:id/notify-candidates-added', notifyCandidatesAdded);
 router.post('/hiring-request/transfer-candidate/:candidateId', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), taController.transferCandidate);
 router.patch('/hiring-request/:targetRequisitionId/transfer-candidate/:candidateId', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), taController.transferCandidateToRequisition);
 router.post('/transfer-candidates-bulk', authorizeAny(['ta.candidate.manage.assigned', 'ta.candidate.manage.all', 'ta.candidate.transfer', 'ta.bulk_transfer', 'ta.edit']), taController.transferCandidatesBulk);

@@ -41,12 +41,10 @@ const resolveRelativeAppLink = (link = '', origin = '', subdomain = '') => {
     if (subdomain) {
         try {
             const parsed = new URL(rawBaseUrl);
-            const isLocalhost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+            const isLocalhost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname.endsWith('.localhost');
 
             if (isLocalhost) {
-                if (!parsed.hostname.startsWith(`${subdomain}.`)) {
-                    parsed.hostname = `${subdomain}.localhost`;
-                }
+                parsed.hostname = `${subdomain}.localhost`;
             } else {
                 const hostnameParts = parsed.hostname.split('.');
                 if (hostnameParts.length > 2) {
@@ -341,3 +339,4 @@ class NotificationService {
 
 module.exports = NotificationService;
 module.exports.clearCompanyNotificationSettingsCache = clearCompanyNotificationSettingsCache;
+module.exports.resolveRelativeAppLink = resolveRelativeAppLink;

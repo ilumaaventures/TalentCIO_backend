@@ -4,6 +4,7 @@ const Company = require('../../company/company.model');
 const OnboardingEmployee = require('../../onboarding/model/onboardingEmployee.model');
 const mongoose = require('mongoose');
 const { isDynamicHiringRequest } = require('../utils/phaseTemplateUtils');
+const { sendRequisitionResumeAddedEmail } = require('../../recruitment/services/recruitmentNotification.service');
 const {
     TA_CAPABILITIES,
     buildAccessibleCandidateQuery,
@@ -436,6 +437,18 @@ const createCandidate = async (req, res) => {
             .populate('hiringRequestId', 'requestId roleDetails')
             .populate('interviewRounds.assignedTo', 'firstName lastName email')
             .populate('interviewRounds.evaluatedBy', 'firstName lastName');
+
+        if (!req.body.suppressNotification && hiringRequest.resumeNotificationSettings?.enabled) {
+            await sendRequisitionResumeAddedEmail({
+                companyId: targetCompanyId,
+                requisitionTitle: hiringRequest.roleDetails?.title || 'Hiring Request',
+                requisitionCode: hiringRequest.requestId || '',
+                notificationSettings: hiringRequest.resumeNotificationSettings,
+                count: 1,
+                uploadedByName: getUserDisplayName(req.user) || 'Recruiter',
+                link: `/ta/view/${hiringRequest._id}`
+            });
+        }
 
         res.status(201).json({
             message: 'Candidate created successfully',
@@ -1414,6 +1427,37 @@ const bulkDeleteCandidates = async (req, res) => {
     }
 };
 
+const notifyCandidatesAdded = async (req, res) => {
+    try {
+        const count = Math.max(0, Number(req.body?.count) || 0);
+        if (!count) {
+            return res.status(200).json({ sent: false });
+        }
+
+        const hiringRequest = await HiringRequest.findById(req.params.id)
+            .select('companyId requestId roleDetails.title resumeNotificationSettings')
+            .lean();
+        if (!hiringRequest) {
+            return res.status(404).json({ message: 'Hiring request not found' });
+        }
+
+        const sent = await sendRequisitionResumeAddedEmail({
+            companyId: hiringRequest.companyId,
+            requisitionTitle: hiringRequest.roleDetails?.title || 'Hiring Request',
+            requisitionCode: hiringRequest.requestId || '',
+            notificationSettings: hiringRequest.resumeNotificationSettings,
+            count,
+            uploadedByName: getUserDisplayName(req.user) || 'Recruiter',
+            link: `/ta/view/${hiringRequest._id}`
+        });
+
+        return res.status(200).json({ sent });
+    } catch (error) {
+        console.error('Error sending bulk candidate notification:', error);
+        return res.status(500).json({ message: 'Server error', error: error.message });
+    }
+};
+
 module.exports = {
     createCandidate,
     getCandidatesByHiringRequest,
@@ -1423,5 +1467,6 @@ module.exports = {
     getCandidateDetailsById,
     updateCandidate,
     deleteCandidate,
-    bulkDeleteCandidates
+    bulkDeleteCandidates,
+    notifyCandidatesAdded
 };
