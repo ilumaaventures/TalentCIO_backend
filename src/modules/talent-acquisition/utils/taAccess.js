@@ -693,6 +693,7 @@ module.exports = {
     MINIMUM_INTERVIEWER_CANDIDATE_FIELDS,
     buildAccessibleCandidateQueryForCapability,
     canAccessCandidateThroughHiringRequest,
+    canViewerAccessCandidateBySegregation,
     canAccessHiringRequestForCapability,
     hasCapabilityPermission,
     hasAssignedCapabilityPermission,
