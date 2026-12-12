@@ -675,6 +675,8 @@ exports.getHiringRequestById = async (req, res) => {
         hrObj.isResourceGatewayEnabledForCompany = Boolean(company?.settings?.careers?.enableResourceGatewayPublishing);
         hrObj.isCrossTenantSharingEnabled = Boolean(company?.settings?.careers?.enableCrossTenantSharing);
         hrObj.isClientPortalAccessEnabled = Boolean(company?.settings?.careers?.enableClientPortalAccess);
+        const PublicApplication = require('../../model/publicApplication.model');
+        hrObj.publicApplicationsCount = await PublicApplication.countDocuments({ hiringRequestId: hiringRequest._id });
 
         const ownerCompanyId = hrObj.companyId?._id ? String(hrObj.companyId._id) : String(hrObj.companyId || '');
         const isOwner = ownerCompanyId === String(req.companyId);
