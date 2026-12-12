@@ -51,7 +51,7 @@ const getCompanyTransporter = (emailCfg = {}) => {
         maxMessages: 100,
         connectionTimeout: 10000,
         greetingTimeout: 10000,
-        socketTimeout: 30000
+        socketTimeout: 120000
     });
 
     if (smtpTransporterCache.size >= SMTP_TRANSPORTER_CACHE_MAX_SIZE) {
@@ -326,7 +326,7 @@ const sendViaBrevoApi = async ({
             'api-key': brevoApiKey,
             'Content-Type': 'application/json'
         },
-        timeout: 15000
+        timeout: 60000
     });
 
     return response.data?.messageId || null;

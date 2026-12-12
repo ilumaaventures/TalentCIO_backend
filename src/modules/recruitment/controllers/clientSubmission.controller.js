@@ -154,6 +154,14 @@ const sendToClient = async (req, res) => {
 
         const dbById = new Map(dbCandidates.map((c) => [String(c._id), c]));
 
+        const toFiniteNumber = (val, fallback = 0) => {
+            if (typeof val === 'number') return Number.isFinite(val) ? val : fallback;
+            if (val === null || val === undefined || val === '') return fallback;
+            const match = String(val).match(/-?\d+(\.\d+)?/);
+            const parsed = match ? Number(match[0]) : NaN;
+            return Number.isFinite(parsed) ? parsed : fallback;
+        };
+
         const formattedEntries = candidates.map((entry) => {
             const base = dbById.get(String(entry.candidateId)) || {};
             return {
@@ -161,8 +169,8 @@ const sendToClient = async (req, res) => {
                 candidateName: entry.candidateName || base.candidateName || 'Candidate',
                 email: entry.email !== undefined ? entry.email : (base.email || ''),
                 phone: entry.phone !== undefined ? entry.phone : (base.phone || ''),
-                totalExperience: entry.totalExperience !== undefined ? Number(entry.totalExperience) : (base.totalExperience || 0),
-                relevantExperience: entry.relevantExperience !== undefined ? Number(entry.relevantExperience) : (base.relevantExperience || 0),
+                totalExperience: toFiniteNumber(entry.totalExperience, toFiniteNumber(base.totalExperience, 0)),
+                relevantExperience: toFiniteNumber(entry.relevantExperience, toFiniteNumber(base.relevantExperience, 0)),
                 currentCompany: entry.currentCompany !== undefined ? entry.currentCompany : (base.currentCompany || ''),
                 currentCTC: entry.currentCTC !== undefined ? entry.currentCTC : (base.currentCTC || ''),
                 expectedCTC: entry.expectedCTC !== undefined ? entry.expectedCTC : (base.expectedCTC || ''),
@@ -193,6 +201,7 @@ const sendToClient = async (req, res) => {
         const excelFileName = `Candidate_Details_${safeCode}.xlsx`;
         const pdfFileName = `${safeCode}_${position.positionCode}_${formattedEntries.length}Candidates.pdf`;
 
+        let emailPayload = null;
         if (channel === 'email' || channel === 'both') {
             if (!Array.isArray(toEmails) || !toEmails.length) {
                 return res.status(400).json({ message: 'At least one recipient email (To) is required to send via email' });
@@ -252,18 +261,19 @@ const sendToClient = async (req, res) => {
                 selectedColumns
             });
 
-            await sendEmailForCompany({
+            emailPayload = {
                 companyId: req.companyId,
                 emailAccountId: emailAccountId || undefined,
                 to: toEmails,
-                cc: ccEmails,
-                bcc: bccEmails,
+                cc: Array.isArray(ccEmails) && ccEmails.length ? ccEmails : undefined,
+                bcc: Array.isArray(bccEmails) && bccEmails.length ? bccEmails : undefined,
                 subject: finalSubject,
                 html,
                 text: emailMessage || `Shortlisted candidates for ${position.title} (${bucket.bucketCode})`,
                 attachments,
-                brandEmail: false
-            });
+                brandEmail: false,
+                throwOnError: true
+            };
         }
 
         const now = new Date();
@@ -346,12 +356,32 @@ const sendToClient = async (req, res) => {
             sendEmail: false
         });
 
+        if (emailPayload) {
+            setImmediate(() => {
+                sendEmailForCompany(emailPayload).catch((err) => {
+                    console.error('[sendToClient background email error]', {
+                        message: err?.message,
+                        code: err?.code,
+                        status: err?.response?.status,
+                        data: err?.response?.data
+                    });
+                });
+            });
+        }
+
         return res.status(201).json({
             submission,
             portalUrl
         });
     } catch (error) {
-        return res.status(500).json({ message: error.message || 'Failed to send candidates to client' });
+        const providerError = error.response?.data?.message || (typeof error.response?.data === 'string' ? error.response.data : undefined);
+        console.error('[sendToClient error]', {
+            message: error.message,
+            code: error.code,
+            status: error.response?.status,
+            data: error.response?.data
+        });
+        return res.status(500).json({ message: providerError || error.message || 'Failed to send candidates to client' });
     }
 };
 
