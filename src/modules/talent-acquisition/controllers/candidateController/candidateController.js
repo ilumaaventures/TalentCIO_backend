@@ -134,7 +134,8 @@ const buildTransferredCandidateData = (
     user,
     includeInterviewDetails = true,
     sourceReq = null,
-    isUpdate = false
+    isUpdate = false,
+    submittedByCompanyId = null
 ) => {
     const originName = sourceReq?.roleDetails?.title || sourceReq?.roleDetails?.jobTitle || sourceReq?.requestId || 'previous requisition';
     const originLabel = originName;
@@ -148,6 +149,7 @@ const buildTransferredCandidateData = (
     const candidateData = {
         hiringRequestId: targetRequisitionId,
         companyId,
+        submittedByCompanyId: submittedByCompanyId || companyId,
         applicantId: candidate.applicantId || undefined,
         publicApplicationId: candidate.publicApplicationId || undefined,
         profileSnapshot: candidate.profileSnapshot || undefined,
@@ -276,16 +278,20 @@ exports.transferCandidate = async (req, res) => {
 
         const sourceReq = await HiringRequest.findById(candidate.hiringRequestId)
             .select('requestId roleDetails client companyId sharedTenants sharingSettings ownership recruitmentTeam assignedUsers createdBy');
-        if (!sourceReq || !canAccessHiringRequest(sourceReq, req.companyId, req.user, { action: 'view', includeShared: true }) || !canViewerAccessCandidateBySegregation(candidate, sourceReq, req.companyId)) {
+        if (!sourceReq || !(await canAccessHiringRequest(sourceReq, req.companyId, req.user, { action: 'view', includeShared: true })) || !canViewerAccessCandidateBySegregation(candidate, sourceReq, req.companyId)) {
             return res.status(403).json({ message: 'Forbidden: You do not have access to this source candidate' });
         }
 
         const targetReq = await HiringRequest.findOne({
             _id: targetRequisitionId,
-            companyId: req.companyId,
+            isDeleted: { $ne: true },
             status: { $nin: ['Closed', 'Rejected'] }
         });
-        if (!targetReq) {
+        const isOwnTargetReq = targetReq && String(targetReq.companyId) === String(req.companyId);
+        if (!targetReq || !(await canAccessHiringRequest(targetReq, req.companyId, req.user, {
+            action: isOwnTargetReq ? 'view' : 'edit',
+            includeShared: true
+        }))) {
             return res.status(404).json({ message: 'Target hiring request not found or is closed' });
         }
 
@@ -293,6 +299,7 @@ exports.transferCandidate = async (req, res) => {
             return res.status(400).json({ message: 'Candidate is already in this requisition' });
         }
 
+        const targetCompanyId = targetReq.companyId;
         const duplicateCandidateConditions = [];
         if (candidate.email) {
             duplicateCandidateConditions.push({ email: String(candidate.email).trim().toLowerCase() });
@@ -303,8 +310,10 @@ exports.transferCandidate = async (req, res) => {
 
         const existingCandidateInTarget = duplicateCandidateConditions.length
             ? await Candidate.findOne({
-                companyId: req.companyId,
+                companyId: targetCompanyId,
                 hiringRequestId: targetRequisitionId,
+                isDeleted: { $ne: true },
+                ...(!isOwnTargetReq ? { submittedByCompanyId: req.companyId } : {}),
                 $or: duplicateCandidateConditions
             })
             : null;
@@ -312,11 +321,12 @@ exports.transferCandidate = async (req, res) => {
         const candidateData = buildTransferredCandidateData(
             candidate,
             targetRequisitionId,
-            req.companyId,
+            targetCompanyId,
             req.user,
             includeInterviewDetails,
             sourceReq,
-            Boolean(existingCandidateInTarget)
+            Boolean(existingCandidateInTarget),
+            req.companyId
         );
 
         if (existingCandidateInTarget) {
@@ -414,14 +424,20 @@ exports.transferCandidatesBulk = async (req, res) => {
         const targetReq = targetRequisitionId
             ? await HiringRequest.findOne({
                 _id: targetRequisitionId,
-                companyId: req.companyId,
+                isDeleted: { $ne: true },
                 status: { $nin: ['Closed', 'Rejected'] }
             })
             : null;
 
-        if (targetRequisitionId && !targetReq) {
+        const isOwnTargetReq = targetReq && String(targetReq.companyId) === String(req.companyId);
+        if (targetRequisitionId && (!targetReq || !(await canAccessHiringRequest(targetReq, req.companyId, req.user, {
+            action: isOwnTargetReq ? 'view' : 'edit',
+            includeShared: true
+        })))) {
             return res.status(404).json({ message: 'Target hiring request not found or is closed' });
         }
+
+        const targetCompanyId = targetReq ? targetReq.companyId : req.companyId;
 
         const rawSourceCandidates = await Candidate.find({
             _id: { $in: candidateIds },
@@ -435,7 +451,7 @@ exports.transferCandidatesBulk = async (req, res) => {
 
         const sourceReqMap = new Map();
         for (const sr of sourceReqs) {
-            if (canAccessHiringRequest(sr, req.companyId, req.user, { action: 'view', includeShared: true })) {
+            if (await canAccessHiringRequest(sr, req.companyId, req.user, { action: 'view', includeShared: true })) {
                 sourceReqMap.set(String(sr._id), sr);
             }
         }
@@ -452,7 +468,9 @@ exports.transferCandidatesBulk = async (req, res) => {
         const targetCandidates = targetRequisitionId
             ? await Candidate.find({
                 hiringRequestId: targetRequisitionId,
-                companyId: req.companyId
+                companyId: targetCompanyId,
+                isDeleted: { $ne: true },
+                ...(!isOwnTargetReq ? { submittedByCompanyId: req.companyId } : {})
             })
             : [];
 
@@ -560,17 +578,19 @@ exports.transferCandidatesBulk = async (req, res) => {
                     }
                 }
 
+                const sourceReq = sourceReqMap.get(String(candidate.hiringRequestId));
                 const existingTarget = (candidateEmail && targetCandidatesByEmail.get(candidateEmail))
                     || (candidateMobile && targetCandidatesByMobile.get(candidateMobile));
 
                 const candidateData = buildTransferredCandidateData(
                     candidate,
                     targetRequisitionId,
-                    req.companyId,
+                    targetCompanyId,
                     req.user,
                     candidateIncludeInterviews,
                     sourceReq,
-                    Boolean(existingTarget)
+                    Boolean(existingTarget),
+                    req.companyId
                 );
 
                 if (existingTarget) {
@@ -634,8 +654,10 @@ exports.transferCandidatesBulk = async (req, res) => {
                         const candidateEmail = candidate.email ? String(candidate.email).trim().toLowerCase() : '';
                         const candidateMobile = candidate.mobile ? String(candidate.mobile).trim() : '';
                         const fallbackTarget = await Candidate.findOne({
-                            companyId: req.companyId,
+                            companyId: targetCompanyId,
                             hiringRequestId: targetRequisitionId,
+                            isDeleted: { $ne: true },
+                            ...(!isOwnTargetReq ? { submittedByCompanyId: req.companyId } : {}),
                             $or: [
                                 ...(candidateEmail ? [{ email: candidateEmail }] : []),
                                 ...(candidateMobile ? [{ mobile: candidateMobile }] : [])
@@ -646,11 +668,12 @@ exports.transferCandidatesBulk = async (req, res) => {
                             const candidateData = buildTransferredCandidateData(
                                 candidate,
                                 targetRequisitionId,
-                                req.companyId,
+                                targetCompanyId,
                                 req.user,
-                                defaultIncludeInterviewDetails,
+                                candidateIncludeInterviews,
                                 sourceReq,
-                                true
+                                true,
+                                req.companyId
                             );
                             Object.assign(fallbackTarget, candidateData);
                             await fallbackTarget.save();
