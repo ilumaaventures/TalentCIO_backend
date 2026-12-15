@@ -204,10 +204,33 @@ const bulkBucketAction = async (req, res) => {
                     changedAt: now
                 });
                 await cand.save();
+            } else if (action === 'move_to_bucket') {
+                cand.isInApprovedBucket = true;
+                cand.bucketId = bucket._id;
+                cand.bucketAddedAt = now;
+                cand.reviewDecision = 'Approved';
+                if (cand.atsStatus !== 'Submitted to Client') {
+                    cand.atsStatus = 'Approved';
+                }
+                cand.statusHistory.push({
+                    status: cand.atsStatus,
+                    previousStatus: prevStatus,
+                    changedByName: req.atsActor.name,
+                    changedByRole: req.atsActor.atsRole,
+                    changedByUserId: req.atsActor.userId || null,
+                    comment: reason || 'Moved to Approved Bucket',
+                    changedAt: now
+                });
+                await cand.save();
             }
         }
 
-        if (action === 'move_to_screening' || action === 'reject') {
+        if (action === 'move_to_bucket') {
+            await AtsBucket.updateOne(
+                { _id: bucket._id },
+                { $addToSet: { candidateIds: { $each: candidates.map((c) => c._id) } } }
+            );
+        } else if (action === 'move_to_screening' || action === 'reject') {
             await AtsBucket.updateOne(
                 { _id: bucket._id },
                 { $pull: { candidateIds: { $in: candidateIds } } }

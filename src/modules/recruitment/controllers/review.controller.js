@@ -3,6 +3,8 @@ const SequenceCounter = require('../../workflow/sequenceCounter.model');
 const AtsPosition = require('../models/atsPosition.model');
 const AtsCandidate = require('../models/atsCandidate.model');
 const AtsBucket = require('../models/atsBucket.model');
+const LegacyCandidate = require('../../talent-acquisition/model/candidate.model');
+const { syncLegacyCandidatesIntoAts } = require('./position.controller');
 const { screenCandidateAgainstPosition } = require('../services/resumeScreeningAi.service');
 const { notifyUsers } = require('../services/recruitmentNotification.service');
 const { recordAtsActivity } = require('../utils/atsAudit');
@@ -40,6 +42,17 @@ const getReviewQueue = async (req, res) => {
 
         const baseFilter = { companyId: req.companyId, positionId: position._id };
 
+        if (position.sourceHiringRequestId) {
+            const bucket = await ensurePositionBucket(req.companyId, position, req.atsActor.userId);
+            await syncLegacyCandidatesIntoAts({
+                companyId: req.companyId,
+                hr: { _id: position.sourceHiringRequestId },
+                position,
+                bucket,
+                actorUserId: req.atsActor.userId
+            });
+        }
+
         // Vendors/recruiters without full scope see only their own submissions unless owner/manager
         if (req.atsActor.isVendor && !req.isManagerOrAdmin && !req.isPositionOwner) {
             baseFilter.submittedByVendorId = req.atsActor.vendorAccessId;
@@ -53,6 +66,7 @@ const getReviewQueue = async (req, res) => {
             total: allForCounts.length,
             pending: 0,
             approved: 0,
+            inBucket: 0,
             rejected: 0,
             onHold: 0,
             infoRequested: 0
@@ -61,10 +75,11 @@ const getReviewQueue = async (req, res) => {
 
         allForCounts.forEach((c) => {
             if (c.reviewDecision === 'Pending') counts.pending += 1;
-            else if (c.reviewDecision === 'Approved' || c.isInApprovedBucket) counts.approved += 1;
+            else if (c.reviewDecision === 'Approved') counts.approved += 1;
             else if (c.reviewDecision === 'Rejected') counts.rejected += 1;
             else if (c.reviewDecision === 'On Hold') counts.onHold += 1;
             else if (c.reviewDecision === 'Info Requested') counts.infoRequested += 1;
+            if (c.isInApprovedBucket) counts.inBucket += 1;
 
             const stars = Math.round(Number(c.aiScreening?.starRating || 0));
             if (stars >= 1 && stars <= 5) {
@@ -110,15 +125,32 @@ const getReviewQueue = async (req, res) => {
             .lean();
 
         const sourceTaIds = candidates.map((c) => c.sourceTaCandidateId).filter(Boolean);
+        const roundNameSet = new Set();
+        if (position.sourceHiringRequestId) {
+            const { HiringRequest } = require('../../talent-acquisition/model/hiringRequest.model');
+            const hrDoc = await HiringRequest.findById(position.sourceHiringRequestId)
+                .populate('interviewWorkflowId', 'rounds')
+                .select('interviewWorkflowId')
+                .lean();
+            (hrDoc?.interviewWorkflowId?.rounds || []).forEach((r) => {
+                if (r?.levelName) roundNameSet.add(r.levelName);
+            });
+        }
         if (sourceTaIds.length) {
             const LegacyCandidate = require('../../talent-acquisition/model/candidate.model');
             const legacyRows = await LegacyCandidate.find({ _id: { $in: sourceTaIds } })
-                .select('status')
+                .select('status source interviewRounds')
                 .lean();
-            const statusMap = new Map(legacyRows.map((r) => [String(r._id), r.status || '']));
+            const legacyMap = new Map(legacyRows.map((r) => [String(r._id), r]));
             candidates.forEach((c) => {
-                if (c.sourceTaCandidateId && statusMap.has(String(c.sourceTaCandidateId))) {
-                    c.taStatus = statusMap.get(String(c.sourceTaCandidateId));
+                const row = c.sourceTaCandidateId ? legacyMap.get(String(c.sourceTaCandidateId)) : null;
+                if (row) {
+                    c.taStatus = row.status || '';
+                    if (!c.source && row.source) c.source = row.source;
+                    c.taInterviewRounds = (row.interviewRounds || []).map((r) => {
+                        if (r?.levelName) roundNameSet.add(r.levelName);
+                        return { levelName: r.levelName, status: r.status };
+                    });
                 }
             });
         }
@@ -131,6 +163,7 @@ const getReviewQueue = async (req, res) => {
             position: positionDoc,
             counts,
             ratingSummary,
+            interviewRounds: [...roundNameSet],
             candidates
         });
     } catch (error) {
@@ -199,13 +232,6 @@ const executeCandidateReviewAction = async ({
     if (action === 'approve') {
         candidate.reviewDecision = 'Approved';
         candidate.atsStatus = 'Approved';
-        candidate.isInApprovedBucket = true;
-        candidate.bucketId = bucket._id;
-        candidate.bucketAddedAt = now;
-        await AtsBucket.updateOne(
-            { _id: bucket._id },
-            { $addToSet: { candidateIds: candidate._id } }
-        );
     } else if (action === 'reject') {
         candidate.reviewDecision = 'Rejected';
         candidate.atsStatus = 'Rejected';
@@ -254,6 +280,19 @@ const executeCandidateReviewAction = async ({
     });
 
     await candidate.save();
+
+    if (candidate.sourceTaCandidateId && ['approve', 'reject', 'hold'].includes(action)) {
+        const taUpdate = action === 'approve'
+            ? { decision: 'Shortlisted', profileShared: true }
+            : (action === 'reject' ? { decision: 'Rejected' } : { decision: 'On Hold' });
+        if (action === 'reject' && noteText) {
+            taUpdate.remark = noteText;
+        }
+        await LegacyCandidate.updateOne(
+            { _id: candidate.sourceTaCandidateId, isDeleted: { $ne: true } },
+            { $set: taUpdate }
+        );
+    }
 
     await recordAtsActivity({
         companyId,
@@ -349,7 +388,7 @@ const applyReviewAction = async (req, res) => {
 const bulkReviewAction = async (req, res) => {
     try {
         const position = req.atsPosition;
-        const { candidateIds = [], action = 'approve', comment = '' } = req.body || {};
+        const { candidateIds = [], action = 'approve', comment = '', reasons = {} } = req.body || {};
         const validActions = ['approve', 'reject', 'hold'];
 
         if (!validActions.includes(action)) {
@@ -374,6 +413,9 @@ const bulkReviewAction = async (req, res) => {
         const io = req.app.get('io');
 
         for (const candidate of candidates) {
+            const candidateComment = (reasons && typeof reasons === 'object' && reasons[String(candidate._id)])
+                ? String(reasons[String(candidate._id)]).trim()
+                : comment;
             await executeCandidateReviewAction({
                 companyId: req.companyId,
                 actor,
@@ -381,7 +423,7 @@ const bulkReviewAction = async (req, res) => {
                 candidate,
                 bucket,
                 action,
-                comment,
+                comment: candidateComment,
                 io
             });
         }
