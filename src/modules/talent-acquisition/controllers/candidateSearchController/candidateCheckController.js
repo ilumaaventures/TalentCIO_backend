@@ -165,8 +165,23 @@ exports.getCandidatesByPulledBy = async (req, res) => {
             }
         }
 
-        const [totalCandidates, summaryRows, candidates] = await Promise.all([
+        const interviewOnly = String(req.query.interviewOnly || '').toLowerCase() === 'true';
+        const candidateListQuery = interviewOnly
+            ? {
+                $and: [
+                    query,
+                    {
+                        'interviewRounds.0': { $exists: true },
+                        decision: { $nin: ['Rejected', 'On Hold', 'Did Not Turn Up'] },
+                        'interviewRounds.status': { $ne: 'Failed' }
+                    }
+                ]
+            }
+            : query;
+
+        const [totalSourced, totalFilteredCandidates, summaryRows, requisitionRows, candidates] = await Promise.all([
             Candidate.countDocuments(query),
+            interviewOnly ? Candidate.countDocuments(candidateListQuery) : Promise.resolve(null),
             Candidate.aggregate([
                 { $match: query },
                 {
@@ -239,7 +254,61 @@ exports.getCandidatesByPulledBy = async (req, res) => {
                     }
                 }
             ]),
-            Candidate.find(query)
+            Candidate.aggregate([
+                { $match: query },
+                {
+                    $project: {
+                        hiringRequestId: 1,
+                        status: 1,
+                        decision: 1,
+                        activityDate: { $ifNull: ['$uploadedAt', '$createdAt'] },
+                        interviewRounds: { $ifNull: ['$interviewRounds', []] }
+                    }
+                },
+                {
+                    $addFields: {
+                        interviewRoundsCount: { $size: '$interviewRounds' },
+                        failedRoundsCount: {
+                            $size: {
+                                $filter: {
+                                    input: '$interviewRounds',
+                                    as: 'round',
+                                    cond: { $eq: ['$$round.status', 'Failed'] }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    $group: {
+                        _id: '$hiringRequestId',
+                        candidatesCount: { $sum: 1 },
+                        relevantCount: {
+                            $sum: {
+                                $cond: [{ $eq: ['$status', 'Interested'] }, 1, 0]
+                            }
+                        },
+                        inInterviewsCount: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $and: [
+                                            { $gt: ['$interviewRoundsCount', 0] },
+                                            { $not: [{ $in: ['$decision', ['Rejected', 'On Hold', 'Did Not Turn Up']] }] },
+                                            { $eq: ['$failedRoundsCount', 0] }
+                                        ]
+                                    },
+                                    1,
+                                    0
+                                ]
+                            }
+                        },
+                        lastActivityAt: { $max: '$activityDate' }
+                    }
+                },
+                { $sort: { lastActivityAt: -1 } }
+            ]),
+            Candidate.find(candidateListQuery)
                 .populate('hiringRequestId', 'requestId roleDetails')
                 .populate('uploadedBy', 'firstName lastName email')
                 .sort({ uploadedAt: -1 })
@@ -248,9 +317,36 @@ exports.getCandidatesByPulledBy = async (req, res) => {
                 .lean()
         ]);
 
+        const totalCandidates = interviewOnly ? (totalFilteredCandidates || 0) : totalSourced;
+        const requisitionIds = requisitionRows.map((row) => row._id).filter(Boolean);
+        const hiringRequests = requisitionIds.length > 0
+            ? await HiringRequest.find({ _id: { $in: requisitionIds } })
+                .select('requestId roleDetails client status createdAt')
+                .lean()
+            : [];
+        const hiringRequestMap = new Map(hiringRequests.map((hr) => [String(hr._id), hr]));
+        const requisitions = requisitionRows
+            .map((row) => {
+                const hr = hiringRequestMap.get(String(row._id));
+                if (!hr) return null;
+                return {
+                    _id: hr._id,
+                    requestId: hr.requestId || '-',
+                    title: hr.roleDetails?.title || 'Unknown Role',
+                    department: hr.roleDetails?.department || '-',
+                    client: hr.client || '-',
+                    status: hr.status || '-',
+                    candidatesCount: row.candidatesCount || 0,
+                    relevantCount: row.relevantCount || 0,
+                    inInterviewsCount: row.inInterviewsCount || 0,
+                    lastActivityAt: row.lastActivityAt || hr.createdAt
+                };
+            })
+            .filter(Boolean);
+
         const rawSummary = summaryRows[0] || {};
         const summary = {
-            total: totalCandidates,
+            total: totalSourced,
             requisitionsWorkedOn: Array.isArray(rawSummary.requisitionsWorkedOn) ? rawSummary.requisitionsWorkedOn.length : 0,
             interested: rawSummary.interested || 0,
             inInterviews: rawSummary.inInterviews || 0,
@@ -264,6 +360,7 @@ exports.getCandidatesByPulledBy = async (req, res) => {
             limit,
             totalPages: Math.ceil(totalCandidates / limit) || 1,
             summary,
+            requisitions,
             candidates
         });
 
