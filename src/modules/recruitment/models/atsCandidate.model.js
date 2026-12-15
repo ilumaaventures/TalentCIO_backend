@@ -207,6 +207,11 @@ const atsCandidateSchema = new mongoose.Schema({
         enum: ['internal_recruiter', 'external_vendor', 'position_owner', 'admin', 'public_applicant'],
         default: 'internal_recruiter'
     },
+    source: {
+        type: String,
+        trim: true,
+        default: ''
+    },
     submittedByUserId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User',

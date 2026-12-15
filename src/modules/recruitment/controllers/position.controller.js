@@ -771,14 +771,15 @@ const syncLegacyCandidatesIntoAts = async ({ companyId, hr, position, bucket, ac
             resumeUrl: lc.resumeUrl || '',
             resumeFileName: lc.resumeUrl ? lc.resumeUrl.split('/').pop().split('?')[0] : '',
             submittedByType: 'internal_recruiter',
+            source: lc.source || '',
             submittedByUserId: lc.uploadedBy?._id || actorUserId || null,
             submittedByName: lc.uploadedBy ? [lc.uploadedBy.firstName, lc.uploadedBy.lastName].filter(Boolean).join(' ') : 'Recruiter',
             submittedAt: lc.uploadedAt || lc.createdAt || new Date(),
-            atsStatus: lc.profileShared ? 'Submitted to Client' : (lc.decision === 'Shortlisted' ? 'Approved' : 'Resume Received'),
+            atsStatus: isApproved ? 'Approved' : (lc.decision === 'Rejected' ? 'Rejected' : 'Resume Received'),
             taStatus: lc.status || '',
             reviewDecision: lc.decision === 'Shortlisted' ? 'Approved' : (lc.decision === 'Rejected' ? 'Rejected' : 'Pending'),
-            isInApprovedBucket: isApproved,
-            bucketId: isApproved && bucket ? bucket._id : null
+            isInApprovedBucket: false,
+            bucketId: null
         });
 
         atsCand.aiScreening = computeDeterministicScreening({
@@ -787,9 +788,6 @@ const syncLegacyCandidatesIntoAts = async ({ companyId, hr, position, bucket, ac
         }, position);
 
         await atsCand.save();
-        if (isApproved && bucket) {
-            await AtsBucket.updateOne({ _id: bucket._id }, { $addToSet: { candidateIds: atsCand._id } });
-        }
         newlySynced += 1;
     }
     return newlySynced;
@@ -944,5 +942,6 @@ module.exports = {
     updateIntegrationSettings,
     getWorkspaceLookups,
     getCurrentActiveRequisitions,
-    importHiringRequestToAts
+    importHiringRequestToAts,
+    syncLegacyCandidatesIntoAts
 };

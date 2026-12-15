@@ -1,4 +1,21 @@
 const Candidate = require('../model/candidate.model');
+const AtsCandidate = require('../../recruitment/models/atsCandidate.model');
+
+const extractAtsRejectionReason = (atsDoc) => {
+    if (!atsDoc) return '';
+    const comments = Array.isArray(atsDoc.reviewComments) ? atsDoc.reviewComments : [];
+    for (let i = comments.length - 1; i >= 0; i -= 1) {
+        const text = String(comments[i]?.text || '').trim();
+        if (text) return text;
+    }
+    const history = Array.isArray(atsDoc.statusHistory) ? atsDoc.statusHistory : [];
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+        if (history[i]?.status === 'Rejected' && String(history[i]?.comment || '').trim()) {
+            return String(history[i].comment).trim();
+        }
+    }
+    return '';
+};
 const { HiringRequest } = require('../model/hiringRequest.model');
 const Company = require('../../company/company.model');
 const OnboardingEmployee = require('../../onboarding/model/onboardingEmployee.model');
@@ -814,6 +831,27 @@ const getCandidatesByHiringRequest = async (req, res) => {
             );
         }
 
+        const taIds = serializedCandidates.map((c) => c._id).filter(Boolean);
+        if (taIds.length > 0) {
+            const atsLinks = await AtsCandidate.find({
+                companyId: hiringRequest.companyId,
+                sourceTaCandidateId: { $in: taIds },
+                isDeleted: { $ne: true }
+            }).select('sourceTaCandidateId reviewDecision atsStatus reviewComments statusHistory').lean();
+            const atsMap = new Map(atsLinks.map((a) => [String(a.sourceTaCandidateId), a]));
+            serializedCandidates = serializedCandidates.map((c) => {
+                const linked = atsMap.get(String(c._id));
+                return linked
+                    ? {
+                        ...c,
+                        atsReviewDecision: linked.reviewDecision,
+                        atsStatus: linked.atsStatus,
+                        atsRejectionReason: extractAtsRejectionReason(linked)
+                    }
+                    : c;
+            });
+        }
+
         const filterDuplicatesOnly = parseBooleanQueryValue(req.query.filterDuplicatesOnly);
         if (isOwner && filterDuplicatesOnly) {
             serializedCandidates = serializedCandidates
@@ -1108,14 +1146,28 @@ const getCandidateByIdPayload = async (req) => {
         candidate = sanitizeCandidateForInterviewer(candidate);
     }
 
+    const serialized = serializeCandidateForViewer({
+        candidate,
+        user: req.user,
+        hiringRequest,
+        interviewerOnly: !hasHiringRequestAccess
+    });
+    const atsLinked = await AtsCandidate.findOne({
+        companyId: hiringRequest.companyId,
+        sourceTaCandidateId: candidate._id,
+        isDeleted: { $ne: true }
+    }).select('reviewDecision atsStatus reviewComments statusHistory').lean();
+
     return {
         status: 200,
-        body: serializeCandidateForViewer({
-            candidate,
-            user: req.user,
-            hiringRequest,
-            interviewerOnly: !hasHiringRequestAccess
-        })
+        body: atsLinked
+            ? {
+                ...serialized,
+                atsReviewDecision: atsLinked.reviewDecision,
+                atsStatus: atsLinked.atsStatus,
+                atsRejectionReason: extractAtsRejectionReason(atsLinked)
+            }
+            : serialized
     };
 };
 

@@ -1,6 +1,7 @@
 const { uploadBufferToCloudinary } = require('../../../config/cloudinary');
 const SequenceCounter = require('../../workflow/sequenceCounter.model');
 const AtsCandidate = require('../models/atsCandidate.model');
+const LegacyCandidate = require('../../talent-acquisition/model/candidate.model');
 const AtsPosition = require('../models/atsPosition.model');
 const AtsPositionAssignment = require('../models/atsPositionAssignment.model');
 const { extractTextFromBuffer, computeContentHash, normalizePhoneDigits } = require('../utils/documentTextExtractor');
@@ -157,6 +158,7 @@ const uploadResumesToPosition = async (req, res) => {
                     resumeRawText: rawText,
                     resumeContentHash: contentHash,
                     submittedByType,
+                    source: meta.source || 'Smart Recruitment',
                     submittedByUserId: actor.userId || null,
                     submittedByVendorId: actor.vendorAccessId || null,
                     submittedByName: actor.name,
@@ -194,6 +196,46 @@ const uploadResumesToPosition = async (req, res) => {
                 }
 
                 await candidate.save();
+
+                if (position.sourceHiringRequestId) {
+                    const dupFilter = [
+                        ...(finalEmail && !finalEmail.endsWith('@placeholder.local') ? [{ email: finalEmail }] : []),
+                        ...(finalPhone ? [{ mobile: finalPhone }] : [])
+                    ];
+                    let legacyCand = dupFilter.length
+                        ? await LegacyCandidate.findOne({
+                            companyId: req.companyId,
+                            hiringRequestId: position.sourceHiringRequestId,
+                            isDeleted: { $ne: true },
+                            $or: dupFilter
+                        }).select('_id')
+                        : null;
+                    if (!legacyCand) {
+                        legacyCand = await LegacyCandidate.create({
+                            companyId: req.companyId,
+                            submittedByCompanyId: req.companyId,
+                            hiringRequestId: position.sourceHiringRequestId,
+                            uploadedBy: actor.userId || position.positionOwnerId,
+                            candidateName: candidate.candidateName,
+                            email: finalEmail,
+                            mobile: finalPhone,
+                            source: 'Smart Recruitment',
+                            totalExperience: candidate.totalExperience || 0,
+                            relevantExperience: candidate.relevantExperience || 0,
+                            qualification: candidate.education || '',
+                            currentCompany: candidate.currentCompany || '',
+                            currentLocation: candidate.currentLocation || '',
+                            preferredLocation: candidate.preferredLocation || '',
+                            resumeUrl: candidate.resumeUrl || '',
+                            mustHaveSkills: (candidate.primarySkills || []).map((s) => ({ skill: s })),
+                            status: 'Total Sourced',
+                            decision: 'None'
+                        });
+                    }
+                    candidate.sourceTaCandidateId = legacyCand._id;
+                    await candidate.save();
+                }
+
                 createdCandidates.push(candidate);
 
                 await recordAtsActivity({
