@@ -28,19 +28,7 @@ const { getStartOfDayIST } = require('../attendance/attendancePolicy');
 const { buildTimesheetPeriodRange, getTimesheetPeriodIdForDate } = require('../timesheet/timesheetPeriod');
 const { populateWorkLogHierarchy, mapWorkLogToTimesheetEntry } = require('../timesheet/timesheet.controller');
 
-// HIGH-1: Global permission cache — permissions rarely change, 10-minute TTL is safe
-const PERMISSION_CACHE_TTL_MS = 10 * 60 * 1000;
-let _permissionCache = null;
-let _permissionCachedAt = 0;
-const getCachedPermissions = async () => {
-    if (_permissionCache && (Date.now() - _permissionCachedAt) < PERMISSION_CACHE_TTL_MS) {
-        return _permissionCache;
-    }
-    _permissionCache = await Permission.find({}).lean();
-    _permissionCachedAt = Date.now();
-    return _permissionCache;
-};
-
+const { getAllPermissions } = require('../../utils/permissionResolver');
 const LEGACY_HIDDEN_PERMISSION_KEYS = new Set([
     'ta.analytics.requisition',
     'ta.client.confidential.view',
@@ -308,14 +296,15 @@ exports.getAttendanceBootstrap = async (req, res) => {
             }
         }
 
-        const companyPromise = Company.findById(req.companyId).select('settings.attendance settings.timesheet.approvalCycle').lean();
+        const companyPromise = req.company?.settings?.attendance
+            ? Promise.resolve(req.company)
+            : Company.findById(req.companyId).select('settings.attendance settings.timesheet.approvalCycle').lean();
         const historyPromise = Attendance.find({
             companyId: req.companyId,
             user: targetUserId,
             date: { $gte: start, $lt: end }
         })
             .select('date clockIn clockInIST clockOut clockOutIST duration status user attendanceMode shiftCode shiftName shiftType shiftStartTime shiftEndTime maxWorkingHours autoCheckoutAt autoCheckoutReason')
-            .populate('user', 'firstName lastName')
             .sort({ date: -1 })
             .lean();
         const holidaysPromise = Holiday.find({
@@ -401,9 +390,19 @@ exports.getAttendanceBootstrap = async (req, res) => {
             } : {})
         };
 
+        const targetUserSummary = {
+            _id: targetUser._id,
+            firstName: targetUser.firstName,
+            lastName: targetUser.lastName
+        };
+        const hydratedHistory = history.map((entry) => ({
+            ...entry,
+            user: targetUserSummary
+        }));
+
         res.json({
             status: viewingSelf ? (status || { status: 'Not Clocked In' }) : null,
-            history,
+            history: hydratedHistory,
             holidays,
             approvedLeaves,
             recentLogs,
@@ -446,7 +445,7 @@ exports.getLeavesBootstrap = async (req, res) => {
                 .select('leaveType startDate endDate isHalfDay reason status createdAt daysCount')
                 .lean(),
             LeaveRequest.countDocuments({ user: req.user._id, companyId: req.companyId }),
-            EmployeeProfile.findOne({ user: req.user._id, companyId: req.companyId }).lean()
+            EmployeeProfile.findOne({ user: req.user._id, companyId: req.companyId }).select('leaveOverrides').lean()
         ]);
 
         const leaveOverrides = (profile?.leaveOverrides instanceof Map ? Object.fromEntries(profile.leaveOverrides) : (profile?.leaveOverrides || {})) || {};
@@ -1046,7 +1045,7 @@ exports.getRoleBootstrap = async (req, res) => {
         const compObjectId = MongooseObjectId.isValid(req.companyId) ? new MongooseObjectId(req.companyId) : req.companyId;
         const [rawRoles, permissions, company, userRoleCounts] = await Promise.all([
             Role.find({ companyId: req.companyId }).populate('permissions').lean(),
-            getCachedPermissions(), // HIGH-1: use cache instead of Permission.find({}) every time
+            getAllPermissions(), // HIGH-1: reuse shared cache instead of Permission.find({}) every time
             Company.findById(req.companyId).select('enabledModules').lean(),
             User.aggregate([
                 { $match: { companyId: { $in: [req.companyId, compObjectId].filter(Boolean) }, isDeleted: { $ne: true } } },

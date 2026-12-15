@@ -6,37 +6,64 @@ const HelpdeskQuery = require('../helpdesk/helpdeskQuery.model');
 // GET /api/superadmin/analytics
 const getGlobalAnalytics = async (req, res) => {
     try {
-        const totalCompanies = await Company.countDocuments();
-        const activeCompanies = await Company.countDocuments({ status: 'Active' });
-        const totalEmployees = await User.countDocuments();
-        const activeUsers = await User.countDocuments({ isActive: true });
-        const totalHiring = await HiringRequest.countDocuments();
-        const totalTickets = await HelpdeskQuery.countDocuments();
-
-
-        
-        // Company growth last 12 months
         const now = new Date();
+        const growthStart = new Date(now.getFullYear(), now.getMonth() - 11, 1);
+
+        const [
+            totalCompanies,
+            activeCompanies,
+            totalEmployees,
+            activeUsers,
+            totalHiring,
+            totalTickets,
+            growthBuckets,
+            companiesList,
+            allCompanies
+        ] = await Promise.all([
+            Company.countDocuments(),
+            Company.countDocuments({ status: 'Active' }),
+            User.countDocuments(),
+            User.countDocuments({ isActive: true }),
+            HiringRequest.countDocuments(),
+            HelpdeskQuery.countDocuments(),
+            Company.aggregate([
+                { $match: { createdAt: { $gte: growthStart } } },
+                {
+                    $group: {
+                        _id: { year: { $year: '$createdAt' }, month: { $month: '$createdAt' } },
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+            Company.find().select('name').limit(10).lean(),
+            Company.find().select('enabledModules').lean()
+        ]);
+
+        const growthCountMap = new Map(
+            growthBuckets.map((b) => [`${b._id.year}-${b._id.month}`, b.count])
+        );
         const companyGrowth = [];
         for (let i = 11; i >= 0; i--) {
             const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-            const nextD = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
             const label = d.toLocaleString('default', { month: 'short', year: '2-digit' });
-            const count = await Company.countDocuments({ createdAt: { $gte: d, $lt: nextD } });
-            companyGrowth.push({ month: label, companies: count });
+            const key = `${d.getFullYear()}-${d.getMonth() + 1}`;
+            companyGrowth.push({ month: label, companies: growthCountMap.get(key) || 0 });
         }
 
-        // Employee count per company (top 10)
-        const companiesList = await Company.find().select('name').limit(10);
-        const employeesByCompany = await Promise.all(
-            companiesList.map(async (c) => ({
-                company: c.name,
-                employees: await User.countDocuments({ companyId: c._id })
-            }))
-        );
+        const companyIds = companiesList.map((c) => c._id);
+        const userCountsAgg = companyIds.length > 0
+            ? await User.aggregate([
+                { $match: { companyId: { $in: companyIds } } },
+                { $group: { _id: '$companyId', employees: { $sum: 1 } } }
+            ])
+            : [];
+        const userCountMap = new Map(userCountsAgg.map((u) => [String(u._id), u.employees]));
+        const employeesByCompany = companiesList.map((c) => ({
+            company: c.name,
+            employees: userCountMap.get(String(c._id)) || 0
+        }));
 
         // Module usage
-        const allCompanies = await Company.find().select('enabledModules');
         const moduleUsage = {};
         allCompanies.forEach(c => {
             (c.enabledModules || []).forEach(m => {

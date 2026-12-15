@@ -441,20 +441,37 @@ exports.getHiringRequests = async (req, res) => {
             }
         }
 
-        const totalRequests = await HiringRequest.countDocuments(filterQuery);
-
         const pageNum = parseInt(page, 10) || 1;
+        let totalRequests;
+        let requests;
+
+        if (limit === 'all') {
+            totalRequests = await HiringRequest.countDocuments(filterQuery);
+            const limitNum = Math.max(1, totalRequests);
+            requests = await populateFullHiringRequestDoc(
+                HiringRequest.find(filterQuery).select('-jdText')
+            )
+                .sort({ createdAt: -1 })
+                .skip((pageNum - 1) * limitNum)
+                .limit(limitNum)
+                .lean();
+        } else {
+            const limitNum = parseInt(limit, 10) || 50;
+            const skip = (pageNum - 1) * limitNum;
+            [totalRequests, requests] = await Promise.all([
+                HiringRequest.countDocuments(filterQuery),
+                populateFullHiringRequestDoc(
+                    HiringRequest.find(filterQuery).select('-jdText')
+                )
+                    .sort({ createdAt: -1 })
+                    .skip(skip)
+                    .limit(limitNum)
+                    .lean()
+            ]);
+        }
+
         const limitNum = parseInt(limit, 10) || (limit === 'all' ? Math.max(1, totalRequests) : 50);
         const totalPages = Math.ceil(totalRequests / limitNum) || 1;
-        const skip = (pageNum - 1) * limitNum;
-
-        const requests = await populateFullHiringRequestDoc(
-            HiringRequest.find(filterQuery)
-        )
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(limitNum)
-            .lean();
 
         const reqIds = requests.map(r => r._id);
         if (reqIds.length > 0) {

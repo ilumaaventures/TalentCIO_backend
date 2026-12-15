@@ -134,7 +134,7 @@ const createCandidate = async (req, res) => {
                 { companyId: req.companyId },
                 { 'sharedTenants.companyId': req.companyId }
             ]
-        });
+        }).lean();
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found' });
         }
@@ -507,7 +507,7 @@ const getCandidatesByHiringRequest = async (req, res) => {
                 { companyId: req.companyId },
                 { 'sharedTenants.companyId': req.companyId }
             ]
-        });
+        }).lean();
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found' });
         }
@@ -561,11 +561,23 @@ const getCandidatesByHiringRequest = async (req, res) => {
 
         let ownerCompanyDoc = null;
         if (isOwner) {
-            ownerCompanyDoc = await Company.findById(hiringRequest.companyId).select('name subdomain').lean();
+            ownerCompanyDoc = (req.company && String(req.company._id) === String(hiringRequest.companyId))
+                ? req.company
+                : await Company.findById(hiringRequest.companyId).select('name subdomain').lean();
         }
         const duplicateAnalysis = isOwner ? buildRequisitionDuplicateAnalysis(candidates) : null;
 
-        const enrichedCandidates = await enrichCandidatesWithPublicProfiles(candidates, req.companyId);
+        const candidateIds = candidates.map((c) => c._id).filter(Boolean);
+        const [enrichedCandidates, atsLinks] = await Promise.all([
+            enrichCandidatesWithPublicProfiles(candidates, req.companyId),
+            candidateIds.length > 0
+                ? AtsCandidate.find({
+                    companyId: hiringRequest.companyId,
+                    sourceTaCandidateId: { $in: candidateIds },
+                    isDeleted: { $ne: true }
+                }).select('sourceTaCandidateId reviewDecision atsStatus reviewComments statusHistory').lean()
+                : Promise.resolve([])
+        ]);
         let serializedCandidates = enrichedCandidates.map((candidate) => {
             const serialized = serializeCandidateForViewer({
                 candidate,
@@ -831,13 +843,7 @@ const getCandidatesByHiringRequest = async (req, res) => {
             );
         }
 
-        const taIds = serializedCandidates.map((c) => c._id).filter(Boolean);
-        if (taIds.length > 0) {
-            const atsLinks = await AtsCandidate.find({
-                companyId: hiringRequest.companyId,
-                sourceTaCandidateId: { $in: taIds },
-                isDeleted: { $ne: true }
-            }).select('sourceTaCandidateId reviewDecision atsStatus reviewComments statusHistory').lean();
+        if (atsLinks.length > 0) {
             const atsMap = new Map(atsLinks.map((a) => [String(a.sourceTaCandidateId), a]));
             serializedCandidates = serializedCandidates.map((c) => {
                 const linked = atsMap.get(String(c._id));
@@ -935,7 +941,7 @@ const getShortlistedCandidates = async (req, res) => {
                 { companyId: req.companyId },
                 { 'sharedTenants.companyId': req.companyId }
             ]
-        });
+        }).lean();
         if (!hiringRequest) {
             return res.status(404).json({ message: 'Hiring request not found' });
         }

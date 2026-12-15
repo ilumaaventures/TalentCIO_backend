@@ -588,10 +588,19 @@ const getImportData = async (req, res, next) => {
 
     const records = await findQuery.lean();
 
-    // Query active leads to accurately reflect if each company is still active in CRM Leads
-    const activeLeads = await CrmLead.find({ companyId, isDeleted: false })
-      .select('_id companyName')
-      .lean();
+    // Query only active leads relevant to the current page of records (avoids scanning every lead in the tenant)
+    const recordLeadIds = records.map((r) => r.leadId).filter(Boolean);
+    const recordCompNames = [...new Set(records.map((r) => (r.companyName || '').trim()).filter(Boolean))];
+    let activeLeads = [];
+    if (recordLeadIds.length > 0 || recordCompNames.length > 0) {
+      const leadOr = [];
+      if (recordLeadIds.length > 0) leadOr.push({ _id: { $in: recordLeadIds } });
+      if (recordCompNames.length > 0) leadOr.push({ companyName: { $in: recordCompNames } });
+      activeLeads = await CrmLead.find({ companyId, isDeleted: false, $or: leadOr })
+        .collation({ locale: 'en', strength: 2 })
+        .select('_id companyName')
+        .lean();
+    }
 
     const activeLeadIds = new Set(activeLeads.map((l) => String(l._id)));
     const activeLeadCompNames = new Set(
