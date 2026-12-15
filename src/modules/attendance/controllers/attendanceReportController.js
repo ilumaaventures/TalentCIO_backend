@@ -68,10 +68,8 @@ exports.getTeamAttendanceReport = async (req, res) => {
             const targetDate = new Date(date);
             holidayQuery.date = { $gte: targetDate, $lt: new Date(targetDate.getTime() + 24 * 60 * 60 * 1000) };
         }
-        const holidays = await Holiday.find(holidayQuery).lean();
-
-        let leaveQuery = { 
-            companyId: req.companyId, 
+        const leaveQuery = {
+            companyId: req.companyId,
             status: 'Approved',
             user: { $in: teamMembers.map(m => m._id) }
         };
@@ -86,8 +84,16 @@ exports.getTeamAttendanceReport = async (req, res) => {
             ];
         }
 
-        const leaves = await LeaveRequest.find(leaveQuery).lean();
-        const leaveConfigs = await LeaveConfig.find({ companyId: req.companyId }).select('leaveType sandwichRule').lean();
+        const [holidays, leaves, leaveConfigs, attendanceRecords, company] = await Promise.all([
+            Holiday.find(holidayQuery).lean(),
+            LeaveRequest.find(leaveQuery).lean(),
+            LeaveConfig.find({ companyId: req.companyId }).select('leaveType sandwichRule').lean(),
+            Attendance.find(attendanceQuery).lean(),
+            req.company?.settings?.attendance
+                ? Promise.resolve(req.company)
+                : Company.findById(req.companyId).select('settings.attendance').lean()
+        ]);
+
         const sandwichMap = leaveConfigs.reduce((acc, c) => ({ ...acc, [c.leaveType]: c.sandwichRule }), {});
 
         const leaveRecords = leaves.map(l => ({
@@ -95,8 +101,6 @@ exports.getTeamAttendanceReport = async (req, res) => {
             sandwichRule: sandwichMap[l.leaveType] || false
         }));
 
-        const attendanceRecords = await Attendance.find(attendanceQuery).lean();
-        const company = await Company.findById(req.companyId);
         const weeklyOff = company?.settings?.attendance?.weeklyOff || ['Saturday', 'Sunday'];
         const flexWeeklyOff = company?.settings?.attendance?.flexWeeklyOff || {};
 

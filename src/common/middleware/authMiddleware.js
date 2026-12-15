@@ -123,7 +123,7 @@ const protect = async (req, res, next) => {
 
             const tokenVersion = decoded.tokenVersion || 0;
             const cacheKey = getCacheKey(decoded.id, tokenVersion);
-            const cachedEntry = !isImpersonated ? authUserCache.get(cacheKey) : null;
+            const cachedEntry = authUserCache.get(cacheKey);
 
             if (cachedEntry && (Date.now() - cachedEntry.cachedAt) < AUTH_CACHE_TTL_MS) {
                 req.user = cloneCachedUser(cachedEntry.user);

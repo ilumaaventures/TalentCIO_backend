@@ -834,13 +834,21 @@ const getMyself = async (req, res) => {
                 analyticsViewers: req.user._id
             });
 
+        const interviewCountPromise = hasTAAccessByPermission
+            ? Promise.resolve(0)
+            : Candidate.countDocuments({
+                'interviewRounds.assignedTo': req.user._id,
+                companyId: effectiveCompanyId
+            });
+
         const [
             subordinates,
             taCount,
             reportingManagers,
             company,
             analyticsViewerCount,
-            dossierProfile
+            dossierProfile,
+            interviewCount
         ] = await Promise.all([
             User.find({ reportingManagers: req.user._id, companyId: effectiveCompanyId })
                 .select('firstName lastName email department')
@@ -855,7 +863,8 @@ const getMyself = async (req, res) => {
             analyticsViewerCountPromise,
             EmployeeProfile.findOne({ user: req.user._id })
                 .select('personal contact employment hris documentSubmissionStatus documents.title documents.isDeleted documents.verificationStatus pendingUpdates +identity.aadhaarNumber +identity.panNumber')
-                .lean()
+                .lean(),
+            interviewCountPromise
         ]);
 
         const directReportsCount = subordinates.length;
@@ -874,16 +883,7 @@ const getMyself = async (req, res) => {
             }
         }
 
-        let isInterviewer = false;
-
-        // Final check for TA/Interviewer checks if not already determined
-        if (taCount === 0 && !hasTAAccessByPermission) {
-            const interviewCount = await Candidate.countDocuments({
-                'interviewRounds.assignedTo': req.user._id,
-                companyId: effectiveCompanyId
-            });
-            isInterviewer = interviewCount > 0;
-        }
+        const isInterviewer = !hasTAAccessByPermission && taCount === 0 && interviewCount > 0;
 
         const normalizedCompany = company
             ? {

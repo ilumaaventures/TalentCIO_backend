@@ -47,7 +47,15 @@ const dossierGate = async (req, res, next) => {
         const userKey = String(user._id);
         const cached = dossierCompleteCache.get(userKey);
         if (cached && (Date.now() - cached.cachedAt) < DOSSIER_COMPLETE_CACHE_TTL_MS) {
-            return next();
+            if (cached.isComplete) {
+                return next();
+            }
+            return res.status(403).json({
+                code: 'DOSSIER_INCOMPLETE',
+                message: 'Your employee profile is incomplete. Please fill in all required fields before performing this action.',
+                missingSections: cached.missingSections,
+                missingFields: cached.missingFields
+            });
         }
 
         // --- Fetch dossier ---
@@ -58,8 +66,14 @@ const dossierGate = async (req, res, next) => {
         // If no dossier exists at all, treat as incomplete
         const { isComplete, missingSections, missingFields } = checkDossierCompleteness(profile || {});
 
+        dossierCompleteCache.set(userKey, {
+            cachedAt: Date.now(),
+            isComplete,
+            missingSections,
+            missingFields
+        });
+
         if (isComplete) {
-            dossierCompleteCache.set(userKey, { cachedAt: Date.now() });
             return next();
         }
 
