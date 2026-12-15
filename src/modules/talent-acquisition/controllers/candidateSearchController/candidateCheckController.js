@@ -261,6 +261,12 @@ exports.getCandidatesByPulledBy = async (req, res) => {
                         hiringRequestId: 1,
                         status: 1,
                         decision: 1,
+                        profileShared: 1,
+                        isProfileShared: 1,
+                        profileSharedAt: 1,
+                        phase2Decision: 1,
+                        phase2InterviewStatus: 1,
+                        phase2InterviewerFeedback: 1,
                         activityDate: { $ifNull: ['$uploadedAt', '$createdAt'] },
                         interviewRounds: { $ifNull: ['$interviewRounds', []] }
                     }
@@ -276,6 +282,60 @@ exports.getCandidatesByPulledBy = async (req, res) => {
                                     cond: { $eq: ['$$round.status', 'Failed'] }
                                 }
                             }
+                        },
+                        hasExplicitPhase2Activity: {
+                            $or: [
+                                { $and: [{ $ne: [{ $ifNull: ['$phase2Decision', ''] }, ''] }, { $ne: ['$phase2Decision', 'None'] }] },
+                                { $and: [{ $ne: [{ $ifNull: ['$phase2InterviewStatus', ''] }, ''] }, { $ne: ['$phase2InterviewStatus', 'None'] }] },
+                                { $ne: [{ $ifNull: ['$phase2InterviewerFeedback', ''] }, ''] },
+                                {
+                                    $gt: [
+                                        {
+                                            $size: {
+                                                $filter: {
+                                                    input: '$interviewRounds',
+                                                    as: 'round',
+                                                    cond: {
+                                                        $or: [
+                                                            { $eq: ['$$round.phaseOrder', 2] },
+                                                            { $eq: ['$$round.roundNumber', 2] },
+                                                            { $eq: ['$$round.phase', 2] }
+                                                        ]
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        0
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    $addFields: {
+                        isProfileSharedItem: {
+                            $and: [
+                                {
+                                    $not: [
+                                        {
+                                            $and: [
+                                                { $in: ['$decision', ['Rejected', 'Did Not Turn Up', 'Left in between']] },
+                                                { $not: ['$hasExplicitPhase2Activity'] }
+                                            ]
+                                        }
+                                    ]
+                                },
+                                {
+                                    $or: [
+                                        { $eq: ['$profileShared', true] },
+                                        { $eq: ['$isProfileShared', true] },
+                                        { $ne: [{ $ifNull: ['$profileSharedAt', null] }, null] },
+                                        { $in: ['$decision', ['Shortlisted', 'Profile Shared']] },
+                                        '$hasExplicitPhase2Activity'
+                                    ]
+                                }
+                            ]
                         }
                     }
                 },
@@ -286,6 +346,11 @@ exports.getCandidatesByPulledBy = async (req, res) => {
                         relevantCount: {
                             $sum: {
                                 $cond: [{ $eq: ['$status', 'Interested'] }, 1, 0]
+                            }
+                        },
+                        profileSharedCount: {
+                            $sum: {
+                                $cond: ['$isProfileSharedItem', 1, 0]
                             }
                         },
                         inInterviewsCount: {
@@ -338,6 +403,7 @@ exports.getCandidatesByPulledBy = async (req, res) => {
                     status: hr.status || '-',
                     candidatesCount: row.candidatesCount || 0,
                     relevantCount: row.relevantCount || 0,
+                    profileSharedCount: row.profileSharedCount || 0,
                     inInterviewsCount: row.inInterviewsCount || 0,
                     lastActivityAt: row.lastActivityAt || hr.createdAt
                 };
