@@ -616,7 +616,17 @@ const getCurrentActiveRequisitions = async (req, res) => {
                         { 'ownership.hiringManager': actor.userId },
                         { 'recruitmentTeam.assignedRecruiters': actor.userId },
                         { assignedUsers: actor.userId },
-                        { createdBy: actor.userId }
+                        { analyticsViewers: actor.userId },
+                        { createdBy: actor.userId },
+                        {
+                            sharedTenants: {
+                                $elemMatch: {
+                                    companyId,
+                                    status: { $nin: ['Pending', 'Rejected'] },
+                                    analyticsViewers: actor.userId
+                                }
+                            }
+                        }
                     ]
                 }
             ];
