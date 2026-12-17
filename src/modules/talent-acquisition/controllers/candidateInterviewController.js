@@ -1624,6 +1624,21 @@ const bulkScheduleInterview = async (req, res) => {
                         ? roundConfig.assignedClientUsers.filter((id) => mongoose.Types.ObjectId.isValid(id))
                         : [];
 
+                    const perCandidateSchedule = roundConfig.candidateSchedules && typeof roundConfig.candidateSchedules === 'object'
+                        ? roundConfig.candidateSchedules[String(candidate._id)] || null
+                        : null;
+                    const effectiveScheduledDate = perCandidateSchedule?.scheduledDate || roundConfig.scheduledDate;
+                    const baseCustomFields = Array.isArray(roundConfig.customFields)
+                        ? roundConfig.customFields.filter(f => f.key && String(f.key).trim())
+                        : [];
+                    const mergedCustomFields = [...baseCustomFields];
+                    if (perCandidateSchedule?.interviewMode) {
+                        mergedCustomFields.push({ key: 'Mode of Interview', value: String(perCandidateSchedule.interviewMode) });
+                    }
+                    if (perCandidateSchedule?.meetingLink) {
+                        mergedCustomFields.push({ key: 'Meeting Link', value: String(perCandidateSchedule.meetingLink) });
+                    }
+
                     const newRound = {
                         levelName: String(roundConfig.levelName || 'Round 1').trim() || 'Round 1',
                         assignAfterStage: normalizedAnchor,
@@ -1631,9 +1646,9 @@ const bulkScheduleInterview = async (req, res) => {
                         assignedClientUsers: normalizedClientUsers,
                         isClientInterview: Boolean(roundConfig.isClientInterview),
                         status: 'Pending',
-                        scheduledDate: parseScheduledDateWithTimezone(roundConfig.scheduledDate, companyTimezone),
+                        scheduledDate: parseScheduledDateWithTimezone(effectiveScheduledDate, companyTimezone),
                         phase: roundPhase,
-                        customFields: Array.isArray(roundConfig.customFields) ? roundConfig.customFields.filter(f => f.key && String(f.key).trim()) : [],
+                        customFields: mergedCustomFields,
                         emailTemplateId: roundConfig.emailTemplateId || null,
                         emailAccountId: roundConfig.emailAccountId || null,
                         cc: roundConfig.cc || '',

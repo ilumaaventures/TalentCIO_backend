@@ -129,7 +129,7 @@ const updateCandidateDecision = async (req, res) => {
         }
 
         candidate.decision = decision;
-        if (['Shortlisted', 'Profile Shared'].includes(decision)) {
+        if (decision === 'Profile Shared') {
             candidate.profileShared = true;
         } else if (['Rejected', 'Did Not Turn Up', 'Left in between'].includes(decision)) {
             // When dropped in Phase 1, reset profileShared if candidate has no explicit Phase 2 interview activity
