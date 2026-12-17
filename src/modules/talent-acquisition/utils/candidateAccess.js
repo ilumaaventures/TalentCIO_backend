@@ -198,7 +198,6 @@ const isProfileSharedCandidate = (candidate) => {
         candidate.profileShared === true ||
         candidate.isProfileShared === true ||
         candidate.profileSharedAt ||
-        candidate.decision === 'Shortlisted' ||
         candidate.decision === 'Profile Shared' ||
         hasExplicitPhase2Activity
     );
@@ -593,7 +592,6 @@ const hasCandidateMovedToPhase2 = (candidate) => {
     if (hasExplicitPhase2Activity) return true;
 
     return Boolean(
-        candidate.decision === 'Shortlisted' ||
         candidate.decision === 'Profile Shared' ||
         candidate.profileShared === true ||
         candidate.isProfileShared === true
