@@ -1,18 +1,25 @@
 const mongoose = require('mongoose');
 const { HiringRequest } = require('../../model/hiringRequest.model');
 const ClientModel = require('../../../client/client.model');
+const {
+    buildAccessibleHiringRequestQuery,
+    hasGlobalRequisitionPermission,
+    isHiringRequestAdmin
+} = require('../../utils/hiringRequestAccess');
 
 const escapeRegex = (string) => (string || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 exports.getTAClients = async (req, res) => {
     try {
         const companyId = req.companyId;
+        const isGlobalViewer = isHiringRequestAdmin(req.user) || hasGlobalRequisitionPermission(req.user, 'view');
 
         // Fetch all registered clients for companyId from ClientModel (Active & Inactive)
         const registeredClients = await ClientModel.find({
             companyId: companyId
         }).select('_id name companyName status taStatus').lean();
 
+        const registeredClientMetaMap = new Map();
         const clientStatsMap = new Map();
 
         registeredClients.forEach(client => {
@@ -20,10 +27,55 @@ exports.getTAClients = async (req, res) => {
             if (name) {
                 const key = name.toLowerCase();
                 const effectiveTAStatus = (client.status === 'Inactive' || client.taStatus === 'Inactive') ? 'Inactive' : 'Active';
-                clientStatsMap.set(key, {
+                const meta = {
                     id: String(client._id),
-                    name: name,
-                    status: effectiveTAStatus,
+                    name,
+                    status: effectiveTAStatus
+                };
+                registeredClientMetaMap.set(key, meta);
+                if (isGlobalViewer) {
+                    clientStatsMap.set(key, {
+                        ...meta,
+                        activePositions: 0,
+                        pendingPositions: 0,
+                        closedPositions: 0,
+                        rejectedPositions: 0,
+                        totalPositions: 0
+                    });
+                }
+            }
+        });
+
+        const accessibleQuery = await buildAccessibleHiringRequestQuery(companyId, req.user, { action: 'view' });
+        const accessibleRequests = await HiringRequest.find({
+            ...accessibleQuery,
+            isDeleted: { $ne: true }
+        }).select('companyId client status sharedTenants').lean();
+
+        const pendingStatuses = new Set(['Pending', 'Pending Approval', 'Pending_Approval', 'Pending_L1', 'Pending_Final', 'Submitted']);
+
+        accessibleRequests.forEach((hr) => {
+            const isOwnerCompany = String(hr.companyId) === String(companyId);
+            let effectiveClient = hr.client;
+            if (!isOwnerCompany && Array.isArray(hr.sharedTenants)) {
+                const myShare = hr.sharedTenants.find(
+                    (st) => String(st.companyId) === String(companyId) && !['Pending', 'Rejected'].includes(st.status)
+                );
+                if (myShare?.assignedClient && String(myShare.assignedClient).trim()) {
+                    effectiveClient = myShare.assignedClient;
+                }
+            }
+
+            const name = typeof effectiveClient === 'string' ? effectiveClient.trim() : '';
+            if (!name) return;
+
+            const key = name.toLowerCase();
+            if (!clientStatsMap.has(key)) {
+                const meta = registeredClientMetaMap.get(key);
+                clientStatsMap.set(key, {
+                    id: meta?.id || name,
+                    name: meta?.name || name,
+                    status: meta?.status || 'Active',
                     activePositions: 0,
                     pendingPositions: 0,
                     closedPositions: 0,
@@ -31,127 +83,18 @@ exports.getTAClients = async (req, res) => {
                     totalPositions: 0
                 });
             }
-        });
 
-        // Aggregate hiring request counts grouped by client name (including accepted shared requisitions)
-        const hrStats = await HiringRequest.aggregate([
-            {
-                $match: {
-                    isDeleted: { $ne: true },
-                    $or: [
-                        {
-                            companyId: companyId,
-                            client: { $ne: null, $exists: true, $regex: /\S/ }
-                        },
-                        {
-                            sharedTenants: {
-                                $elemMatch: {
-                                    companyId: companyId,
-                                    status: { $nin: ['Pending', 'Rejected'] }
-                                }
-                            }
-                        }
-                    ]
-                }
-            },
-            {
-                $addFields: {
-                    myShare: {
-                        $first: {
-                            $filter: {
-                                input: { $ifNull: ['$sharedTenants', []] },
-                                as: 'st',
-                                cond: {
-                                    $and: [
-                                        { $eq: ['$$st.companyId', companyId] },
-                                        { $not: [{ $in: ['$$st.status', ['Pending', 'Rejected']] }] }
-                                    ]
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            {
-                $addFields: {
-                    effectiveClient: {
-                        $cond: [
-                            { $eq: ['$companyId', companyId] },
-                            '$client',
-                            {
-                                $cond: [
-                                    { $gt: [{ $strLenCP: { $ifNull: ['$myShare.assignedClient', ''] } }, 0] },
-                                    '$myShare.assignedClient',
-                                    '$client'
-                                ]
-                            }
-                        ]
-                    }
-                }
-            },
-            {
-                $match: {
-                    effectiveClient: { $ne: null, $exists: true, $regex: /\S/ }
-                }
-            },
-            {
-                $group: {
-                    _id: '$effectiveClient',
-                    activePositions: {
-                        $sum: {
-                            $cond: [{ $eq: ['$status', 'Approved'] }, 1, 0]
-                        }
-                    },
-                    pendingPositions: {
-                        $sum: {
-                            $cond: [
-                                {
-                                    $in: ['$status', ['Pending', 'Pending Approval', 'Pending_Approval', 'Pending_L1', 'Pending_Final', 'Submitted']]
-                                },
-                                1,
-                                0
-                            ]
-                        }
-                    },
-                    closedPositions: {
-                        $sum: {
-                            $cond: [{ $eq: ['$status', 'Closed'] }, 1, 0]
-                        }
-                    },
-                    rejectedPositions: {
-                        $sum: {
-                            $cond: [{ $eq: ['$status', 'Rejected'] }, 1, 0]
-                        }
-                    },
-                    totalPositions: { $sum: 1 }
-                }
+            const entry = clientStatsMap.get(key);
+            if (hr.status === 'Approved') {
+                entry.activePositions += 1;
+            } else if (pendingStatuses.has(hr.status)) {
+                entry.pendingPositions += 1;
+            } else if (hr.status === 'Closed') {
+                entry.closedPositions += 1;
+            } else if (hr.status === 'Rejected') {
+                entry.rejectedPositions += 1;
             }
-        ]);
-
-        hrStats.forEach(item => {
-            if (item._id && typeof item._id === 'string' && item._id.trim()) {
-                const name = item._id.trim();
-                const key = name.toLowerCase();
-                if (clientStatsMap.has(key)) {
-                    const existing = clientStatsMap.get(key);
-                    existing.activePositions = item.activePositions || 0;
-                    existing.pendingPositions = item.pendingPositions || 0;
-                    existing.closedPositions = item.closedPositions || 0;
-                    existing.rejectedPositions = item.rejectedPositions || 0;
-                    existing.totalPositions = item.totalPositions || 0;
-                } else {
-                    clientStatsMap.set(key, {
-                        id: name,
-                        name: name,
-                        status: 'Active',
-                        activePositions: item.activePositions || 0,
-                        pendingPositions: item.pendingPositions || 0,
-                        closedPositions: item.closedPositions || 0,
-                        rejectedPositions: item.rejectedPositions || 0,
-                        totalPositions: item.totalPositions || 0
-                    });
-                }
-            }
+            entry.totalPositions += 1;
         });
 
         const result = Array.from(clientStatsMap.values()).sort((a, b) => a.name.localeCompare(b.name));

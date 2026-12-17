@@ -405,5 +405,6 @@ module.exports = {
     getAssignedClientNames,
     getUserPermissionKeys,
     hasAssignedClientAccess,
+    hasGlobalRequisitionPermission,
     isHiringRequestAdmin
 };
