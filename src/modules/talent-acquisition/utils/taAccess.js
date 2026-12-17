@@ -24,7 +24,7 @@ const GLOBAL_CAPABILITY_PERMISSION_MAP = {
 };
 
 const ASSIGNED_CAPABILITY_PERMISSION_MAP = {
-    [TA_CAPABILITIES.VIEW]: ['ta.candidate.manage.assigned', 'ta.candidate.view', 'ta.view'],
+    [TA_CAPABILITIES.VIEW]: ['ta.candidate.manage.assigned', 'ta.candidate.view', 'ta.view', 'ta.analytics.assigned'],
     [TA_CAPABILITIES.EDIT]: ['ta.candidate.manage.assigned', 'ta.candidate.edit', 'ta.edit'],
     [TA_CAPABILITIES.SCHEDULE_INTERVIEW]: ['ta.candidate.manage.assigned', 'ta.candidate.edit', 'ta.edit'],
     [TA_CAPABILITIES.EVALUATE_ROUND]: ['ta.candidate.manage.assigned', 'ta.interview.evaluate', 'ta.candidate.edit'],
@@ -276,8 +276,10 @@ const canAccessHiringRequestForCapability = async (hiringRequest, user, capabili
         const isClientAssigned = Boolean(effectiveClient) && assignedClientNames.includes(String(effectiveClient).trim().toLowerCase());
 
         let hasSharedBaseAccess = sharedAssignedIds.includes(userId) || isClientAssigned;
-        if (!hasSharedBaseAccess && [TA_CAPABILITIES.VIEW, TA_CAPABILITIES.MAKE_DECISION].includes(capability)) {
+        if (!hasSharedBaseAccess && capability === TA_CAPABILITIES.VIEW) {
             hasSharedBaseAccess = sharedAnalyticsIds.includes(userId) || sharedPanelIds.includes(userId);
+        } else if (!hasSharedBaseAccess && capability === TA_CAPABILITIES.MAKE_DECISION) {
+            hasSharedBaseAccess = sharedPanelIds.includes(userId);
         }
 
         if (!hasSharedBaseAccess) {
@@ -316,21 +318,18 @@ const canAccessHiringRequestForCapability = async (hiringRequest, user, capabili
         case TA_CAPABILITIES.EDIT:
             hasBaseAccess = actors.isOwner
                 || actors.isHiringManager
-                || actors.isAnalyticsViewer
                 || actors.isAssignedUser
                 || actors.isClientAssigned;
             break;
         case TA_CAPABILITIES.SCHEDULE_INTERVIEW:
             hasBaseAccess = actors.isOwner
                 || actors.isHiringManager
-                || actors.isAnalyticsViewer
                 || actors.isAssignedUser
                 || actors.isClientAssigned;
             break;
         case TA_CAPABILITIES.MAKE_DECISION:
             hasBaseAccess = actors.isOwner
                 || actors.isHiringManager
-                || actors.isAnalyticsViewer
                 || actors.isAssignedUser
                 || actors.isInterviewPanel
                 || actors.isClientAssigned;
@@ -567,30 +566,26 @@ const buildAccessibleCandidateQueryForCapability = async (
     } else if (capability === TA_CAPABILITIES.EDIT) {
         broadActorRequestOr.push(
             { createdBy: user._id },
-            { 'ownership.hiringManager': user._id },
-            { analyticsViewers: user._id }
+            { 'ownership.hiringManager': user._id }
         );
         assignedRequestOr.push({ assignedUsers: user._id });
     } else if (capability === TA_CAPABILITIES.SCHEDULE_INTERVIEW) {
         broadActorRequestOr.push(
             { createdBy: user._id },
-            { 'ownership.hiringManager': user._id },
-            { analyticsViewers: user._id }
+            { 'ownership.hiringManager': user._id }
         );
         assignedRequestOr.push({ assignedUsers: user._id });
     } else if (capability === TA_CAPABILITIES.MAKE_DECISION) {
         broadActorRequestOr.push(
             { createdBy: user._id },
             { 'ownership.hiringManager': user._id },
-            { analyticsViewers: user._id },
             { 'ownership.interviewPanel': user._id }
         );
         assignedRequestOr.push({ assignedUsers: user._id });
     } else if (capability === TA_CAPABILITIES.TRANSFER) {
         broadActorRequestOr.push(
             { createdBy: user._id },
-            { 'ownership.hiringManager': user._id },
-            { analyticsViewers: user._id }
+            { 'ownership.hiringManager': user._id }
         );
         assignedRequestOr.push({ assignedUsers: user._id });
     }

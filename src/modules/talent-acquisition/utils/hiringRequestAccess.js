@@ -131,10 +131,7 @@ const buildAccessibleHiringRequestQuery = async (companyId, user, options = {}) 
         };
     }
 
-    if (!hasAssignedRequisitionPermission(user, action)) {
-        if (action === 'view' && user?._id) {
-            return query;
-        }
+    if (!hasAssignedRequisitionPermission(user, action) && !(action === 'view' && user?._id)) {
         return {
             $and: [
                 query,
@@ -298,10 +295,11 @@ const canAccessHiringRequest = async (hiringRequest, companyId, user, options = 
             || (action === 'view' && (sharedAnalyticsIds.includes(userId) || sharedPanelIds.includes(userId) || isInterviewer));
 
         if (!hasSharedAssignment) {
-            return action === 'view' ? true : false;
+            return false;
         }
 
-        if (!hasAssignedRequisitionPermission(user, action) && !isInterviewer) {
+        const isSharedAnalyticsViewer = action === 'view' && sharedAnalyticsIds.includes(userId);
+        if (!hasAssignedRequisitionPermission(user, action) && !isInterviewer && !isSharedAnalyticsViewer) {
             return false;
         }
 
@@ -340,7 +338,11 @@ const canAccessHiringRequest = async (hiringRequest, companyId, user, options = 
         }
     }
 
-    if (!hasAssignedRequisitionPermission(user, action) && !isInterviewer) {
+    const isDirectAnalyticsViewer = action === 'view'
+        && Array.isArray(hiringRequest.analyticsViewers)
+        && hiringRequest.analyticsViewers.some((viewer) => String(viewer?._id || viewer) === String(user._id));
+
+    if (!hasAssignedRequisitionPermission(user, action) && !isInterviewer && !isDirectAnalyticsViewer) {
         return false;
     }
 
