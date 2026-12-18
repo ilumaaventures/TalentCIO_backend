@@ -16,6 +16,8 @@ const candidateSkillController = require('../controllers/candidateSkillControlle
 const candidateController = {
     uploadResume: candidateResumeController.uploadResume,
     parseResume: candidateResumeController.parseResume,
+    uploadLogoResume: candidateResumeController.uploadLogoResume,
+    deleteLogoResume: candidateResumeController.deleteLogoResume,
 
     getCandidateSources: candidateSourceController.getCandidateSources,
     addCandidateSource: candidateSourceController.addCandidateSource,
@@ -84,6 +86,10 @@ router.use(requireModule('talentAcquisition'));
 
 // Upload resume
 router.post('/upload-resume/:hiringRequestId', authorizeAny(candidateCreatePermissions), upload.single('resume'), candidateController.uploadResume);
+
+// Upload / delete secondary logo resume for a Relevant candidate
+router.post('/:id/logo-resume', authorizeAny(candidateEditPermissions), upload.single('resume'), candidateController.uploadLogoResume);
+router.delete('/:id/logo-resume', authorizeAny(candidateEditPermissions), candidateController.deleteLogoResume);
 
 // Parse resume without uploading to Cloudinary
 router.post('/parse-resume', authorizeAny(candidateCreatePermissions), memoryUpload.single('resume'), candidateController.parseResume);

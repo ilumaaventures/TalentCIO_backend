@@ -1,7 +1,8 @@
+const Candidate = require('../model/candidate.model');
 const { HiringRequest } = require('../model/hiringRequest.model');
 const { parseCV } = require('../utils/cvParser');
 const { isDynamicHiringRequest } = require('../utils/phaseTemplateUtils');
-const { TA_CAPABILITIES, canAccessHiringRequestForCapability } = require('../utils/candidateAccess');
+const { TA_CAPABILITIES, canAccessCandidateForCapability, canAccessHiringRequestForCapability } = require('../utils/candidateAccess');
 const { extractPublicIdFromUrl } = require('../../../utils/cloudinaryHelper');
 
 // Upload resume to Cloudinary
@@ -102,7 +103,83 @@ const parseResume = async (req, res) => {
     }
 };
 
+// Upload secondary / logo resume for a Relevant ('Interested') candidate
+const uploadLogoResume = async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!req.file) {
+            return res.status(400).json({ message: 'No file uploaded' });
+        }
+
+        const candidate = await Candidate.findOne({ _id: id, isDeleted: { $ne: true } });
+        if (!candidate) {
+            return res.status(404).json({ message: 'Candidate not found' });
+        }
+
+        const canEdit = await canAccessCandidateForCapability(candidate, req.user, TA_CAPABILITIES.EDIT, req.companyId);
+        if (!canEdit) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to update this candidate' });
+        }
+
+        if (candidate.status !== 'Interested') {
+            return res.status(400).json({ message: 'Logo resume can only be uploaded for Relevant candidates.' });
+        }
+
+        const logoResumeUrl = req.file.path;
+        const logoResumePublicId = extractPublicIdFromUrl(logoResumeUrl);
+
+        candidate.logoResumeUrl = logoResumeUrl;
+        candidate.logoResumePublicId = logoResumePublicId;
+        candidate.logoResumeUploadedBy = req.user?._id || null;
+        candidate.logoResumeUploadedAt = new Date();
+        await candidate.save();
+
+        return res.status(200).json({
+            message: 'Logo resume uploaded successfully',
+            candidateId: candidate._id,
+            logoResumeUrl,
+            logoResumePublicId,
+            logoResumeUploadedAt: candidate.logoResumeUploadedAt
+        });
+    } catch (error) {
+        console.error('Error uploading logo resume:', error);
+        return res.status(500).json({ message: 'Server error', error: error.message });
+    }
+};
+
+// Delete secondary / logo resume for a candidate
+const deleteLogoResume = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const candidate = await Candidate.findOne({ _id: id, isDeleted: { $ne: true } });
+        if (!candidate) {
+            return res.status(404).json({ message: 'Candidate not found' });
+        }
+
+        const canEdit = await canAccessCandidateForCapability(candidate, req.user, TA_CAPABILITIES.EDIT, req.companyId);
+        if (!canEdit) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to update this candidate' });
+        }
+
+        candidate.logoResumeUrl = '';
+        candidate.logoResumePublicId = '';
+        candidate.logoResumeUploadedBy = null;
+        candidate.logoResumeUploadedAt = null;
+        await candidate.save();
+
+        return res.status(200).json({
+            message: 'Logo resume deleted successfully',
+            candidateId: candidate._id
+        });
+    } catch (error) {
+        console.error('Error deleting logo resume:', error);
+        return res.status(500).json({ message: 'Server error', error: error.message });
+    }
+};
+
 module.exports = {
     uploadResume,
-    parseResume
+    parseResume,
+    uploadLogoResume,
+    deleteLogoResume
 };
