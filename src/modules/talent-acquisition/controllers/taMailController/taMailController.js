@@ -913,9 +913,30 @@ exports.sendMassMailBulk = async (req, res) => {
     }
 };
 
+const ADMIN_ROLE_NAMES = new Set(['Admin', 'Super Admin', 'System Admin']);
+
+const canViewClientEmails = (user) => {
+    if (!user) return false;
+    if (user.isAdmin || user.isSystemAdmin || user.isSuperAdmin || user.hasAllPermissions) {
+        return true;
+    }
+    const roles = Array.isArray(user.roles) ? user.roles : [];
+    if (roles.some((r) => ADMIN_ROLE_NAMES.has(typeof r === 'string' ? r : r?.name))) {
+        return true;
+    }
+    const permissions = Array.isArray(user.permissions) ? user.permissions : [];
+    return permissions.includes('*') || permissions.includes('ta.email_history.client.view');
+};
+
+const isClientEmailLog = (log) => (
+    log?.recipientType === 'client'
+    || /Share Candidate Profile with Client|client/i.test(log?.templateName || '')
+);
+
 exports.getTAEmailHistory = async (req, res) => {
     try {
         const { hiringRequestId, candidateId, status, page = 1, limit = 20, type, recipientType, templateName, search } = req.query;
+        const allowClientEmails = canViewClientEmails(req.user);
 
         const query = { companyId: req.companyId };
 
@@ -926,11 +947,14 @@ exports.getTAEmailHistory = async (req, res) => {
 
         const targetType = type || recipientType;
         if (targetType === 'client') {
+            if (!allowClientEmails) {
+                return res.status(403).json({ message: 'Forbidden: You do not have permission to view client emails.' });
+            }
             query.$or = [
                 { recipientType: 'client' },
                 { templateName: { $regex: /Share Candidate Profile with Client|client/i } }
             ];
-        } else if (targetType === 'candidate') {
+        } else if (targetType === 'candidate' || !allowClientEmails) {
             query.recipientType = { $ne: 'client' };
             query.templateName = { $not: { $regex: /Share Candidate Profile with Client/i } };
         }
@@ -1011,6 +1035,10 @@ exports.getTAEmailHistoryById = async (req, res) => {
             return res.status(404).json({ message: 'Email log not found.' });
         }
 
+        if (isClientEmailLog(log) && !canViewClientEmails(req.user)) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to view client emails.' });
+        }
+
         const enriched = enrichLogWithSenderDetails(log, defaultSender);
         res.json(enriched);
     } catch (error) {
@@ -1029,6 +1057,10 @@ exports.downloadTAEmailAttachment = async (req, res) => {
 
         if (!log) {
             return res.status(404).json({ message: 'Email log not found.' });
+        }
+
+        if (isClientEmailLog(log) && !canViewClientEmails(req.user)) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to access client email attachments.' });
         }
 
         const idx = parseInt(attachmentIndex, 10);
@@ -1069,6 +1101,10 @@ exports.resendTAEmail = async (req, res) => {
 
         if (!originalLog) {
             return res.status(404).json({ message: 'Email log not found.' });
+        }
+
+        if (isClientEmailLog(originalLog) && !canViewClientEmails(req.user)) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to resend client emails.' });
         }
 
         const payload = req.body || {};
@@ -1196,6 +1232,10 @@ exports.resendTAEmailBulk = async (req, res) => {
 
         if (logs.length === 0) {
             return res.status(404).json({ message: 'No valid email logs found to resend.' });
+        }
+
+        if (!canViewClientEmails(req.user) && logs.some((log) => isClientEmailLog(log))) {
+            return res.status(403).json({ message: 'Forbidden: You do not have permission to resend client emails.' });
         }
 
         const company = await Company.findById(req.companyId).select('name logoUrl subdomain').lean();

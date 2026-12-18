@@ -827,8 +827,22 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
   const customDeductions = employee.deductions?.customDeductions || employee.customDeductions || [];
   const customDeductionsSum = roundAmount(customDeductions.reduce((sum, d) => sum + (Number(d.amount) || 0), 0));
 
+  const adjOtherEarnings = Array.isArray(adjustments.otherEarnings)
+    ? adjustments.otherEarnings
+        .filter(e => e && e.enabled !== false && String(e.name || '').trim() !== '' && (Number(e.amount) || 0) > 0)
+        .map(e => ({ name: String(e.name).trim(), amount: roundAmount(Number(e.amount) || 0) }))
+    : [];
+  const otherEarningsSum = roundAmount(adjOtherEarnings.reduce((sum, e) => sum + e.amount, 0));
+
+  const adjOtherDeductions = Array.isArray(adjustments.otherDeductions)
+    ? adjustments.otherDeductions
+        .filter(d => d && String(d.name || '').trim() !== '' && (Number(d.amount) || 0) > 0)
+        .map(d => ({ name: String(d.name).trim(), amount: roundAmount(Number(d.amount) || 0) }))
+    : [];
+  const otherDeductionsSum = roundAmount(adjOtherDeductions.reduce((sum, d) => sum + d.amount, 0));
+
   const totalDeductions = roundAmount(
-    pfEmployee + esiEmployee + professionalTax + tds + lwfEmployee + customDeductionsSum
+    pfEmployee + esiEmployee + professionalTax + tds + lwfEmployee + customDeductionsSum + otherDeductionsSum
   );
 
   const proratedEarningsMap = {};
@@ -838,7 +852,8 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
     });
   }
 
-  const netSalary = roundAmount(Math.max(0, totalProratedEarnings - totalDeductions));
+  const finalTotalEarnings = roundAmount(totalProratedEarnings + otherEarningsSum);
+  const netSalary = roundAmount(Math.max(0, finalTotalEarnings - totalDeductions));
 
   return {
     employeeId: employee._id,
@@ -859,8 +874,10 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
     medicalAllowance: proratedMedical,
     customAllowances: proratedCustomAllowances,
     customAllowancesSum,
-    totalEarnings: totalProratedEarnings,
-    grossSalary: totalProratedEarnings,
+    otherEarnings: adjOtherEarnings,
+    otherEarningsSum,
+    totalEarnings: finalTotalEarnings,
+    grossSalary: finalTotalEarnings,
     earningsMap: proratedEarningsMap,
     masterEarnings: master.earningsMap || {},
     earnings: {
@@ -875,7 +892,8 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
       conveyance: proratedConveyance,
       medicalAllowance: proratedMedical,
       customAllowances: proratedCustomAllowances,
-      totalEarnings: totalProratedEarnings
+      otherEarnings: adjOtherEarnings,
+      totalEarnings: finalTotalEarnings
     },
     pfEmployee,
     pfEmployer,
@@ -890,6 +908,8 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
     employerNPS: master.employerNPS || 0,
     customDeductions,
     customDeductionsSum,
+    otherDeductions: adjOtherDeductions,
+    otherDeductionsSum,
     deductions: {
       pfEmployee,
       esiEmployee,
@@ -897,6 +917,7 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
       tds,
       lwfEmployee,
       customDeductions,
+      otherDeductions: adjOtherDeductions,
       totalDeductions
     },
     employerContributions: {
@@ -904,7 +925,7 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
       esiEmployer,
       gratuity,
       lwfEmployer,
-      grossTotalSalary: roundAmount(totalProratedEarnings + pfEmployer + gratuity + lwfEmployer + esiEmployer)
+      grossTotalSalary: roundAmount(finalTotalEarnings + pfEmployer + gratuity + lwfEmployer + esiEmployer)
     },
     totalDeductions,
     netSalary,

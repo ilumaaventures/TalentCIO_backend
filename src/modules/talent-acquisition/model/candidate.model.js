@@ -91,6 +91,25 @@ const candidateSchema = new mongoose.Schema({
         required: false,
         default: ''
     },
+    logoResumeUrl: {
+        type: String,
+        required: false,
+        default: ''
+    },
+    logoResumePublicId: {
+        type: String,
+        required: false,
+        default: ''
+    },
+    logoResumeUploadedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        default: null
+    },
+    logoResumeUploadedAt: {
+        type: Date,
+        default: null
+    },
     uploadedBy: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User',

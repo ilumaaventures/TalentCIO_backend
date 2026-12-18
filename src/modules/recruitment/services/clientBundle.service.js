@@ -66,6 +66,95 @@ const resolveCandidateColumnValue = (c = {}, key = '') => {
     }
 };
 
+const AVATAR_PALETTES = [
+    { bg: '#ede9fe', text: '#6d28d9' },
+    { bg: '#fce7f3', text: '#be185d' },
+    { bg: '#dcfce7', text: '#15803d' },
+    { bg: '#f3e8ff', text: '#7e22ce' },
+    { bg: '#fef3c7', text: '#b45309' },
+    { bg: '#dbeafe', text: '#1d4ed8' }
+];
+
+const getCandidateInitials = (name) => {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+        return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    return String(name || '?').slice(0, 2).toUpperCase();
+};
+
+const formatPillAvailability = (val) => {
+    const text = String(val || '-').trim();
+    if (!text || text === '-') return escapeHtml(text);
+    const lower = text.toLowerCase();
+    let bg = '#dbeafe';
+    let color = '#1d4ed8';
+    let prefix = '';
+    if (lower.includes('immediate') || lower === '0 days' || lower === '0') {
+        bg = '#dcfce7';
+        color = '#15803d';
+        prefix = '⚡ ';
+    } else {
+        const numMatch = text.match(/(\d+)/);
+        const days = numMatch ? Number(numMatch[1]) : null;
+        if (days !== null && days >= 30) {
+            bg = '#ffedd5';
+            color = '#c2410c';
+        }
+    }
+    return `<span style="display:inline-block;padding:3px 10px;border-radius:999px;background-color:${bg};color:${color};font-size:11.5px;font-weight:700;white-space:nowrap;">${prefix}${escapeHtml(text)}</span>`;
+};
+
+const buildRecruitmentSummaryStats = (candidates = [], position = {}) => {
+    const count = candidates.length;
+    const expValues = candidates
+        .map((c) => Number(c.totalExperience))
+        .filter((n) => !Number.isNaN(n) && n >= 0);
+    let expLabel = 'Experienced';
+    if (expValues.length > 0) {
+        const minExp = Math.min(...expValues);
+        const maxExp = Math.max(...expValues);
+        expLabel = minExp === maxExp ? `${minExp} Years` : `${minExp} – ${maxExp} Years`;
+    }
+
+    const locCounts = new Map();
+    candidates.forEach((c) => {
+        const loc = String(c.currentLocation || '').trim();
+        if (loc) locCounts.set(loc, (locCounts.get(loc) || 0) + 1);
+    });
+    let topLoc = position?.location || 'Multiple Locations';
+    let maxLocCount = 0;
+    for (const [loc, cnt] of locCounts.entries()) {
+        if (cnt > maxLocCount) {
+            maxLocCount = cnt;
+            topLoc = loc;
+        }
+    }
+    if (maxLocCount > 1 && count > 1) {
+        topLoc = `${topLoc} (Majority)`;
+    }
+
+    const noticeValues = candidates
+        .map((c) => {
+            const raw = c.candidateAvailability || c.noticePeriodConfirmed || c.noticePeriod;
+            if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+            if (String(raw).toLowerCase().includes('immediate')) return 0;
+            const match = String(raw).match(/(\d+)/);
+            return match ? Number(match[1]) : null;
+        })
+        .filter((n) => n !== null && !Number.isNaN(n));
+    let availLabel = 'Immediate – 30 Days';
+    if (noticeValues.length > 0) {
+        const minN = Math.min(...noticeValues);
+        const maxN = Math.max(...noticeValues);
+        const minStr = minN === 0 ? 'Immediate' : `${minN} Days`;
+        const maxStr = maxN === 0 ? 'Immediate' : `${maxN} Days`;
+        availLabel = minStr === maxStr ? minStr : `${minStr} – ${maxStr}`;
+    }
+
+    return { count, expLabel, topLoc, availLabel };
+};
+
 const buildBrandedClientEmailHtml = ({
     submissionCode,
     bucketCode,
@@ -76,30 +165,44 @@ const buildBrandedClientEmailHtml = ({
     selectedColumns = []
 }) => {
     const hasCustomCols = Array.isArray(selectedColumns) && selectedColumns.length > 0;
+    const positionTitle = position?.title || 'Open Position';
+    const summaryStats = buildRecruitmentSummaryStats(candidates, position);
 
     const headerCellsHtml = hasCustomCols
-        ? `<th style="padding:10px;font-size:12px;color:#0f172a;border:1px solid #e2e8f0;">#</th>${selectedColumns
-            .map((col) => `<th style="padding:10px;font-size:12px;color:#0f172a;border:1px solid #e2e8f0;">${escapeHtml(col.label)}</th>`)
+        ? `<th style="padding:11px 12px;text-align:center;font-size:12.5px;font-weight:700;color:#1e1b4b;background-color:#dcd3fa;border-bottom:1px solid #c4b5fd;width:42px;">#</th>${selectedColumns
+            .map((col) => `<th style="padding:11px 14px;text-align:left;font-size:12.5px;font-weight:700;color:#1e1b4b;background-color:#dcd3fa;border-bottom:1px solid #c4b5fd;white-space:nowrap;">${escapeHtml(col.label)}</th>`)
             .join('')}`
         : `
-              <th style="padding:10px;font-size:12px;color:#0f172a;border:1px solid #e2e8f0;">#</th>
-              <th style="padding:10px;font-size:12px;color:#0f172a;border:1px solid #e2e8f0;">Candidate Name</th>
-              <th style="padding:10px;font-size:12px;color:#0f172a;border:1px solid #e2e8f0;">Experience</th>
-              <th style="padding:10px;font-size:12px;color:#0f172a;border:1px solid #e2e8f0;">Availability</th>
-              <th style="padding:10px;font-size:12px;color:#0f172a;border:1px solid #e2e8f0;">Current Location</th>
-              <th style="padding:10px;font-size:12px;color:#0f172a;border:1px solid #e2e8f0;">Preferred Location</th>
-              <th style="padding:10px;font-size:12px;color:#0f172a;border:1px solid #e2e8f0;">Rate / CTC</th>`;
+              <th style="padding:11px 12px;text-align:center;font-size:12.5px;font-weight:700;color:#1e1b4b;background-color:#dcd3fa;border-bottom:1px solid #c4b5fd;width:42px;">#</th>
+              <th style="padding:11px 14px;text-align:left;font-size:12.5px;font-weight:700;color:#1e1b4b;background-color:#dcd3fa;border-bottom:1px solid #c4b5fd;">Candidate Name</th>
+              <th style="padding:11px 14px;text-align:left;font-size:12.5px;font-weight:700;color:#1e1b4b;background-color:#dcd3fa;border-bottom:1px solid #c4b5fd;">Experience</th>
+              <th style="padding:11px 14px;text-align:left;font-size:12.5px;font-weight:700;color:#1e1b4b;background-color:#dcd3fa;border-bottom:1px solid #c4b5fd;">Availability</th>
+              <th style="padding:11px 14px;text-align:left;font-size:12.5px;font-weight:700;color:#1e1b4b;background-color:#dcd3fa;border-bottom:1px solid #c4b5fd;">Current Location</th>
+              <th style="padding:11px 14px;text-align:left;font-size:12.5px;font-weight:700;color:#1e1b4b;background-color:#dcd3fa;border-bottom:1px solid #c4b5fd;">Preferred Location</th>
+              <th style="padding:11px 14px;text-align:left;font-size:12.5px;font-weight:700;color:#1e1b4b;background-color:#dcd3fa;border-bottom:1px solid #c4b5fd;">Rate / CTC</th>`;
 
     const rowsHtml = candidates.map((c, idx) => {
+        const rowBg = idx % 2 === 0 ? '#ffffff' : '#faf8ff';
+        const palette = AVATAR_PALETTES[idx % AVATAR_PALETTES.length];
+        const initials = escapeHtml(getCandidateInitials(c.candidateName));
+
         if (hasCustomCols) {
             const cells = selectedColumns.map((col) => {
                 const val = resolveCandidateColumnValue(c, col.key);
-                const isName = col.key === 'candidateName';
-                return `<td style="padding:10px;font-size:13px;border:1px solid #e2e8f0;${isName ? 'font-weight:600;color:#0f172a;' : 'color:#334155;'}">${escapeHtml(val)}</td>`;
+                if (col.key === 'candidateName') {
+                    return `<td style="padding:10px 14px;font-size:13px;font-weight:600;color:#0f172a;border-bottom:1px solid #ede9fe;vertical-align:middle;white-space:nowrap;"><span style="display:inline-block;width:26px;height:26px;line-height:26px;text-align:center;border-radius:50%;background-color:${palette.bg};color:${palette.text};font-size:10.5px;font-weight:700;margin-right:8px;vertical-align:middle;">${initials}</span><span style="vertical-align:middle;">${escapeHtml(val)}</span></td>`;
+                }
+                if (['noticePeriod', 'noticePeriodConfirmed', 'candidateAvailability', 'availability'].includes(col.key)) {
+                    return `<td style="padding:10px 14px;font-size:12.5px;border-bottom:1px solid #ede9fe;vertical-align:middle;">${formatPillAvailability(val)}</td>`;
+                }
+                if (col.key === 'currentLocation' || col.key === 'preferredLocation') {
+                    return `<td style="padding:10px 14px;font-size:12.5px;color:#334155;border-bottom:1px solid #ede9fe;vertical-align:middle;">${escapeHtml(val || '-')}</td>`;
+                }
+                return `<td style="padding:10px 14px;font-size:12.5px;color:#334155;border-bottom:1px solid #ede9fe;vertical-align:middle;">${escapeHtml(val)}</td>`;
             }).join('');
             return `
-            <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fafafb'};">
-              <td style="padding:10px;font-size:13px;color:#475569;border:1px solid #e2e8f0;">${idx + 1}</td>
+            <tr style="background-color:${rowBg};">
+              <td style="padding:10px 12px;text-align:center;font-size:12.5px;font-weight:600;color:#475569;border-bottom:1px solid #ede9fe;vertical-align:middle;">${idx + 1}</td>
               ${cells}
             </tr>`;
         }
@@ -108,37 +211,66 @@ const buildBrandedClientEmailHtml = ({
         const rateText = c.billingRate ? `${c.billingRate} (${c.rateCardType || 'Monthly'})` : (c.proposedCTC || c.expectedCTC || 'As discussed');
 
         return `
-        <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fafafb'};">
-          <td style="padding:10px;font-size:13px;color:#475569;border:1px solid #e2e8f0;">${idx + 1}</td>
-          <td style="padding:10px;font-size:13px;font-weight:600;color:#0f172a;border:1px solid #e2e8f0;">${escapeHtml(c.candidateName)}</td>
-          <td style="padding:10px;font-size:13px;color:#334155;border:1px solid #e2e8f0;">${escapeHtml(c.totalExperience || 0)} Years</td>
-          <td style="padding:10px;font-size:12px;border:1px solid #e2e8f0;">
-            <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-weight:600;${getAvailabilityBadgeStyle(availability)}">${escapeHtml(availability)}</span>
-          </td>
-          <td style="padding:10px;font-size:13px;color:#334155;border:1px solid #e2e8f0;">${escapeHtml(c.currentLocation || '-')}</td>
-          <td style="padding:10px;font-size:13px;color:#334155;border:1px solid #e2e8f0;">${escapeHtml(c.preferredLocation || c.currentLocation || '-')}</td>
-          <td style="padding:10px;font-size:13px;color:#334155;border:1px solid #e2e8f0;">${escapeHtml(rateText)}</td>
+        <tr style="background-color:${rowBg};">
+          <td style="padding:10px 12px;text-align:center;font-size:12.5px;font-weight:600;color:#475569;border-bottom:1px solid #ede9fe;vertical-align:middle;">${idx + 1}</td>
+          <td style="padding:10px 14px;font-size:13px;font-weight:600;color:#0f172a;border-bottom:1px solid #ede9fe;vertical-align:middle;white-space:nowrap;"><span style="display:inline-block;width:26px;height:26px;line-height:26px;text-align:center;border-radius:50%;background-color:${palette.bg};color:${palette.text};font-size:10.5px;font-weight:700;margin-right:8px;vertical-align:middle;">${initials}</span><span style="vertical-align:middle;">${escapeHtml(c.candidateName)}</span></td>
+          <td style="padding:10px 14px;font-size:12.5px;color:#334155;border-bottom:1px solid #ede9fe;vertical-align:middle;">${escapeHtml(c.totalExperience || 0)} Years</td>
+          <td style="padding:10px 14px;font-size:12.5px;border-bottom:1px solid #ede9fe;vertical-align:middle;">${formatPillAvailability(availability)}</td>
+          <td style="padding:10px 14px;font-size:12.5px;color:#334155;border-bottom:1px solid #ede9fe;vertical-align:middle;">${escapeHtml(c.currentLocation || '-')}</td>
+          <td style="padding:10px 14px;font-size:12.5px;color:#334155;border-bottom:1px solid #ede9fe;vertical-align:middle;">${escapeHtml(c.preferredLocation || c.currentLocation || '-')}</td>
+          <td style="padding:10px 14px;font-size:12.5px;color:#334155;border-bottom:1px solid #ede9fe;vertical-align:middle;">${escapeHtml(rateText)}</td>
         </tr>`;
     }).join('');
 
     const messageHtml = customMessage
-        ? escapeHtml(customMessage).replace(/\n/g, '<br/>')
-        : `Please find below the shortlisted candidate profiles for the <strong>${escapeHtml(position?.title || '')}</strong> position (Bucket ID: <strong>${escapeHtml(bucketCode || submissionCode || '')}</strong>).`;
+        ? `<p style="margin:0 0 14px 0;">${escapeHtml(customMessage).replace(/\n/g, '<br/>')}</p>`
+        : `<p style="margin:0 0 12px 0;">Dear Team,</p>
+           <p style="margin:0 0 10px 0;">As discussed, please find below the shortlisted candidate${candidates.length > 1 ? 's' : ''} for the <strong>${escapeHtml(positionTitle)}</strong> position (Bucket ID: <strong>${escapeHtml(bucketCode || submissionCode || '')}</strong>).</p>
+           <p style="margin:0 0 16px 0;">We are sharing the detailed summary for your review, along with the candidate CVs and an Excel sheet with complete information.</p>`;
+
+    const positionBannerHtml = `
+      <div style="background:linear-gradient(90deg,#f3efff 0%,#f8f6ff 100%);background-color:#f3efff;border:1px solid #e4dcfb;border-radius:12px;padding:14px 18px;margin:14px 0 18px;">
+        <table style="width:100%;border-collapse:collapse;">
+          <tr>
+            <td style="width:48px;vertical-align:middle;">
+              <div style="width:38px;height:38px;line-height:38px;text-align:center;border-radius:50%;background-color:#ede9fe;color:#6d28d9;font-size:18px;font-weight:700;">👥</div>
+            </td>
+            <td style="vertical-align:middle;">
+              <div style="font-size:15px;font-weight:700;color:#1e1b4b;margin-bottom:4px;">Position: <span style="color:#5b21b6;">${escapeHtml(positionTitle)}</span></div>
+              <div style="font-size:12.5px;color:#475569;">
+                <span style="margin-right:18px;">💼 ${summaryStats.count} Candidate${summaryStats.count === 1 ? '' : 's'}</span>
+                <span style="margin-right:18px;">📅 ${escapeHtml(summaryStats.expLabel)}</span>
+                <span style="margin-right:18px;">📍 ${escapeHtml(summaryStats.topLoc)}</span>
+                <span>⚡ ${escapeHtml(summaryStats.availLabel)}</span>
+              </div>
+            </td>
+          </tr>
+        </table>
+      </div>`;
+
+    const outroHtml = String(footerMessage || '').trim()
+        ? `<p style="margin:18px 0 0 0;">${escapeHtml(footerMessage).replace(/\n/g, '<br/>')}</p>`
+        : `<p style="margin:18px 0 12px 0;">Kindly review the profiles and let us know your feedback or the next steps.</p>
+           <p style="margin:0;color:#334155;">Regards,<br/><strong style="color:#5b21b6;">TalentCIO Recruitment Team</strong></p>`;
 
     return `
-    <div style="font-family:Arial,sans-serif;font-size:14px;color:#0f172a;line-height:1.6;">
-      <p style="margin:0 0 16px 0;">${messageHtml}</p>
-      <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;">
-        <thead>
-          <tr style="background:#f8fafc;text-align:left;">
-            ${headerCellsHtml}
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml}
-        </tbody>
-      </table>
-      ${String(footerMessage || '').trim() ? `<p style="margin:16px 0 0 0;">${escapeHtml(footerMessage).replace(/\n/g, '<br/>')}</p>` : ''}
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;color:#1e293b;line-height:1.6;max-width:960px;">
+      ${messageHtml}
+      ${positionBannerHtml}
+      <div style="font-size:16px;font-weight:700;color:#0f172a;margin:16px 0 8px;">Candidate Summary</div>
+      <div style="border:1px solid #ddd6fe;border-radius:10px;overflow:hidden;margin:12px 0 20px;">
+        <table style="width:100%;border-collapse:collapse;">
+          <thead>
+            <tr>
+              ${headerCellsHtml}
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+      ${outroHtml}
     </div>`;
 };
 
@@ -209,9 +341,6 @@ const generateExcelSummaryBuffer = async ({ position, bucketCode, submissionCode
             });
         }
     });
-
-    sheet.addRow([]);
-    sheet.addRow({ candidateName: `Position: ${position.title} (${position.positionCode}) | Bucket: ${bucketCode || submissionCode}` });
 
     return Buffer.from(await workbook.xlsx.writeBuffer());
 };

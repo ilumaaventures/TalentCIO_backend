@@ -1204,14 +1204,42 @@ exports.previewPayroll = async (req, res) => {
     };
     const annualBenefits = extractAnnualBenefits(rawBreakup);
 
+    const previewEarningsLineItems = [];
+    if (snapshot.basic > 0) previewEarningsLineItems.push({ id: 'basic', name: 'Basic Salary', rate: snapshot.basic, monthly: snapshot.basic, arrear: '-', amount: snapshot.basic });
+    if (snapshot.hra > 0) previewEarningsLineItems.push({ id: 'hra', name: 'House Rent Allowance (HRA)', rate: snapshot.hra, monthly: snapshot.hra, arrear: '-', amount: snapshot.hra });
+    if (snapshot.specialAllowance > 0) previewEarningsLineItems.push({ id: 'special', name: 'Special Allowance', rate: snapshot.specialAllowance, monthly: snapshot.specialAllowance, arrear: '-', amount: snapshot.specialAllowance });
+    if (snapshot.flexi > 0) previewEarningsLineItems.push({ id: 'flexi', name: 'Flexi Allowance', rate: snapshot.flexi, monthly: snapshot.flexi, arrear: '-', amount: snapshot.flexi });
+    if (snapshot.broadband > 0) previewEarningsLineItems.push({ id: 'broadband', name: 'Broadband Allowance', rate: snapshot.broadband, monthly: snapshot.broadband, arrear: '-', amount: snapshot.broadband });
+    if (snapshot.petrol > 0) previewEarningsLineItems.push({ id: 'petrol', name: 'Petrol / Fuel Allowance', rate: snapshot.petrol, monthly: snapshot.petrol, arrear: '-', amount: snapshot.petrol });
+    if (snapshot.lta > 0) previewEarningsLineItems.push({ id: 'lta', name: 'Leave Travel Allowance (LTA)', rate: snapshot.lta, monthly: snapshot.lta, arrear: '-', amount: snapshot.lta });
+    if (snapshot.conveyance > 0) previewEarningsLineItems.push({ id: 'conveyance', name: 'Conveyance Allowance', rate: snapshot.conveyance, monthly: snapshot.conveyance, arrear: '-', amount: snapshot.conveyance });
+    if (snapshot.medicalAllowance > 0) previewEarningsLineItems.push({ id: 'medical', name: 'Medical Allowance', rate: snapshot.medicalAllowance, monthly: snapshot.medicalAllowance, arrear: '-', amount: snapshot.medicalAllowance });
+    if (Array.isArray(snapshot.customAllowances)) {
+      snapshot.customAllowances.forEach((ca, idx) => {
+        const amt = Number(ca?.amount) || 0;
+        if (amt > 0) {
+          previewEarningsLineItems.push({ id: `custom-allowance-${idx}`, name: ca.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
+        }
+      });
+    }
+    if (Array.isArray(snapshot.otherEarnings)) {
+      snapshot.otherEarnings.forEach((oe, idx) => {
+        const amt = Number(oe?.amount) || 0;
+        if (amt > 0) {
+          previewEarningsLineItems.push({ id: `other-earning-${idx}`, name: oe.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
+        }
+      });
+    }
+
     return res.json({
       ...snapshot,
+      earningsLineItems: previewEarningsLineItems,
       employerContributions,
       annualBenefits,
       monthlyCTC,
       success: true,
-      snapshot: { ...snapshot, employerContributions, annualBenefits, monthlyCTC },
-      calculation: { ...snapshot, employerContributions, annualBenefits, monthlyCTC },
+      snapshot: { ...snapshot, earningsLineItems: previewEarningsLineItems, employerContributions, annualBenefits, monthlyCTC },
+      calculation: { ...snapshot, earningsLineItems: previewEarningsLineItems, employerContributions, annualBenefits, monthlyCTC },
       master: source
     });
   } catch (error) {
@@ -1901,14 +1929,15 @@ exports.generatePayslip = async (req, res) => {
           }
         });
       }
-      if (Array.isArray(earnings.otherEarnings)) {
-        earnings.otherEarnings.forEach((oe, idx) => {
-          const amt = Number(oe?.amount) || 0;
-          if (amt > 0) {
-            earningsLineItems.push({ id: `other-earning-${idx}`, name: oe.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
-          }
-        });
-      }
+    }
+
+    if (Array.isArray(earnings.otherEarnings)) {
+      earnings.otherEarnings.forEach((oe, idx) => {
+        const amt = Number(oe?.amount) || 0;
+        if (amt > 0) {
+          earningsLineItems.push({ id: `other-earning-${idx}`, name: oe.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
+        }
+      });
     }
 
     const variablePay = payroll.variablePay || {};
