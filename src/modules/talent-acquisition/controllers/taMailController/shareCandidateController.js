@@ -7,6 +7,7 @@ const { sendEmailForCompany, getCompanyEmailSettings, pickEmailAccount } = requi
 const { uploadBufferToCloudinary } = require('../../../../config/cloudinary');
 const { isProfileSharedCandidate } = require('../../utils/candidateAccess');
 const multer = require('multer');
+const ExcelJS = require('exceljs');
 
 const shareCandidateAttachmentUpload = multer({
     storage: multer.memoryStorage(),
@@ -131,10 +132,101 @@ const escapeHtml = (value) => String(value ?? '')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
+const AVATAR_PALETTES = [
+    { bg: '#ede9fe', text: '#6d28d9' },
+    { bg: '#fce7f3', text: '#be185d' },
+    { bg: '#dcfce7', text: '#15803d' },
+    { bg: '#f3e8ff', text: '#7e22ce' },
+    { bg: '#fef3c7', text: '#b45309' },
+    { bg: '#dbeafe', text: '#1d4ed8' }
+];
+
+const getInitials = (name) => {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+        return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    return String(name || '?').slice(0, 2).toUpperCase();
+};
+
+const getResolvedCellValue = (cand, colKey, cellOverrides = {}) => {
+    const candOverrides = cellOverrides && typeof cellOverrides === 'object'
+        ? (cellOverrides[String(cand._id)] || {})
+        : {};
+    const hasOverride = Object.prototype.hasOwnProperty.call(candOverrides, colKey);
+    return hasOverride
+        ? (String(candOverrides[colKey] ?? '').trim() || '—')
+        : formatCandidateFieldValue(cand, colKey);
+};
+
+const formatAvailabilityBadgeHtml = (val) => {
+    const text = String(val || '—').trim();
+    if (!text || text === '—') return escapeHtml(text);
+    const lower = text.toLowerCase();
+    let bg = '#dbeafe';
+    let color = '#1d4ed8';
+    let prefix = '';
+    if (lower.includes('immediate') || lower === '0 days' || lower === '0') {
+        bg = '#dcfce7';
+        color = '#15803d';
+        prefix = '⚡ ';
+    } else {
+        const numMatch = text.match(/(\d+)/);
+        const days = numMatch ? Number(numMatch[1]) : null;
+        if (days !== null && days >= 30) {
+            bg = '#ffedd5';
+            color = '#c2410c';
+        }
+    }
+    return `<span style="display: inline-block; padding: 3px 10px; border-radius: 999px; background-color: ${bg}; color: ${color}; font-size: 11.5px; font-weight: 700; white-space: nowrap;">${prefix}${escapeHtml(text)}</span>`;
+};
+
+const buildPositionSummaryStats = (candidates = [], hiringRequest = null) => {
+    const count = candidates.length;
+    const expValues = candidates
+        .map(c => Number(c.totalExperience))
+        .filter(n => !Number.isNaN(n) && n >= 0);
+    let expLabel = 'Experienced';
+    if (expValues.length > 0) {
+        const minExp = Math.min(...expValues);
+        const maxExp = Math.max(...expValues);
+        expLabel = minExp === maxExp ? `${minExp} Years` : `${minExp} – ${maxExp} Years`;
+    }
+
+    const locCounts = new Map();
+    candidates.forEach(c => {
+        const loc = String(c.currentLocation || '').trim();
+        if (loc) locCounts.set(loc, (locCounts.get(loc) || 0) + 1);
+    });
+    let topLoc = hiringRequest?.requirements?.location || 'Multiple Locations';
+    let maxLocCount = 0;
+    for (const [loc, cnt] of locCounts.entries()) {
+        if (cnt > maxLocCount) {
+            maxLocCount = cnt;
+            topLoc = loc;
+        }
+    }
+    if (maxLocCount > 1 && count > 1) {
+        topLoc = `${topLoc} (Majority)`;
+    }
+
+    const noticeValues = candidates
+        .map(c => (c.noticePeriod !== undefined && c.noticePeriod !== null && c.noticePeriod !== '' ? Number(c.noticePeriod) : null))
+        .filter(n => n !== null && !Number.isNaN(n));
+    let availLabel = 'Immediate – 30 Days';
+    if (noticeValues.length > 0) {
+        const minN = Math.min(...noticeValues);
+        const maxN = Math.max(...noticeValues);
+        const minStr = minN === 0 ? 'Immediate' : `${minN} Days`;
+        const maxStr = maxN === 0 ? 'Immediate' : `${maxN} Days`;
+        availLabel = minStr === maxStr ? minStr : `${minStr} – ${maxStr}`;
+    }
+
+    return { count, expLabel, topLoc, availLabel };
+};
+
 /**
- * Format Excel-style grid HTML table of candidates for email clients (Gmail, Outlook compatible)
- * Columns = selected candidate fields
- * Rows = each selected candidate
+ * Format styled lavender-themed HTML table of candidates for email clients (Gmail, Outlook compatible)
  */
 const generateCandidatesExcelHtmlTable = (candidates, selectedColumns, cellOverrides = {}) => {
     if (!Array.isArray(candidates) || candidates.length === 0 || !Array.isArray(selectedColumns) || selectedColumns.length === 0) {
@@ -142,24 +234,42 @@ const generateCandidatesExcelHtmlTable = (candidates, selectedColumns, cellOverr
     }
 
     const headerThs = selectedColumns.map(col => `
-        <th style="padding: 10px 14px; text-align: left; font-size: 13px; font-weight: 700; color: #1e293b; background-color: #f1f5f9; border: 1px solid #cbd5e1; white-space: nowrap;">
+        <th style="padding: 11px 14px; text-align: left; font-size: 12.5px; font-weight: 700; color: #1e1b4b; background-color: #dcd3fa; border-bottom: 1px solid #c4b5fd; white-space: nowrap;">
             ${escapeHtml(col.label || col.key)}
         </th>
     `).join('');
 
     const rowsHtml = candidates.map((cand, idx) => {
-        const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
-        const candOverrides = cellOverrides && typeof cellOverrides === 'object'
-            ? (cellOverrides[String(cand._id)] || {})
-            : {};
+        const rowBg = idx % 2 === 0 ? '#ffffff' : '#faf8ff';
+        const palette = AVATAR_PALETTES[idx % AVATAR_PALETTES.length];
+        const initials = escapeHtml(getInitials(cand.candidateName));
+
         const tds = selectedColumns.map(col => {
-            const hasOverride = Object.prototype.hasOwnProperty.call(candOverrides, col.key);
-            const val = hasOverride
-                ? (String(candOverrides[col.key] ?? '').trim() || '—')
-                : formatCandidateFieldValue(cand, col.key);
-            const isName = col.key === 'candidateName';
+            const val = getResolvedCellValue(cand, col.key, cellOverrides);
+            if (col.key === 'candidateName') {
+                return `
+                    <td style="padding: 10px 14px; font-size: 13px; color: #0f172a; font-weight: 600; border-bottom: 1px solid #ede9fe; vertical-align: middle; white-space: nowrap;">
+                        <span style="display: inline-block; width: 26px; height: 26px; line-height: 26px; text-align: center; border-radius: 50%; background-color: ${palette.bg}; color: ${palette.text}; font-size: 10.5px; font-weight: 700; margin-right: 8px; vertical-align: middle;">${initials}</span>
+                        <span style="vertical-align: middle;">${escapeHtml(val)}</span>
+                    </td>
+                `;
+            }
+            if (col.key === 'noticePeriod') {
+                return `
+                    <td style="padding: 10px 14px; font-size: 12.5px; border-bottom: 1px solid #ede9fe; vertical-align: middle;">
+                        ${formatAvailabilityBadgeHtml(val)}
+                    </td>
+                `;
+            }
+            if (col.key === 'currentLocation' || col.key === 'preferredLocation') {
+                return `
+                    <td style="padding: 10px 14px; font-size: 12.5px; color: #334155; border-bottom: 1px solid #ede9fe; vertical-align: middle;">
+                        ${escapeHtml(val || '—')}
+                    </td>
+                `;
+            }
             return `
-                <td style="padding: 10px 14px; font-size: 13px; color: ${isName ? '#0f172a' : '#334155'}; font-weight: ${isName ? '600' : '400'}; border: 1px solid #cbd5e1; vertical-align: middle;">
+                <td style="padding: 10px 14px; font-size: 12.5px; color: #334155; border-bottom: 1px solid #ede9fe; vertical-align: middle;">
                     ${escapeHtml(val).replace(/\n/g, '<br/>')}
                 </td>
             `;
@@ -167,7 +277,7 @@ const generateCandidatesExcelHtmlTable = (candidates, selectedColumns, cellOverr
 
         return `
             <tr style="background-color: ${rowBg};">
-                <td style="padding: 10px 12px; text-align: center; font-size: 12px; font-weight: 600; color: #64748b; border: 1px solid #cbd5e1; vertical-align: middle;">
+                <td style="padding: 10px 12px; text-align: center; font-size: 12.5px; font-weight: 600; color: #475569; border-bottom: 1px solid #ede9fe; vertical-align: middle;">
                     ${idx + 1}
                 </td>
                 ${tds}
@@ -176,20 +286,90 @@ const generateCandidatesExcelHtmlTable = (candidates, selectedColumns, cellOverr
     }).join('');
 
     return `
-        <table style="width: 100%; border-collapse: collapse; margin: 20px 0; border: 1px solid #94a3b8; font-family: Calibri, 'Segoe UI', Arial, sans-serif; font-size: 13px;">
-            <thead>
-                <tr>
-                    <th style="padding: 10px 12px; text-align: center; font-size: 13px; font-weight: 700; color: #1e293b; background-color: #e2e8f0; border: 1px solid #cbd5e1; width: 42px;">
-                        #
-                    </th>
-                    ${headerThs}
-                </tr>
-            </thead>
-            <tbody>
-                ${rowsHtml}
-            </tbody>
-        </table>
+        <div style="border: 1px solid #ddd6fe; border-radius: 10px; overflow: hidden; margin: 12px 0 20px;">
+            <table style="width: 100%; border-collapse: collapse; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 13px;">
+                <thead>
+                    <tr>
+                        <th style="padding: 11px 12px; text-align: center; font-size: 12.5px; font-weight: 700; color: #1e1b4b; background-color: #dcd3fa; border-bottom: 1px solid #c4b5fd; width: 42px;">
+                            #
+                        </th>
+                        ${headerThs}
+                    </tr>
+                </thead>
+                <tbody>
+                    ${rowsHtml}
+                </tbody>
+            </table>
+        </div>
     `;
+};
+
+/**
+ * Generate an Excel (.xlsx) buffer containing all selected candidate details from the table
+ */
+const generateCandidatesExcelBuffer = async (candidates, selectedColumns, cellOverrides = {}) => {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'TalentCIO Recruitment';
+    workbook.created = new Date();
+
+    const sheet = workbook.addWorksheet('Candidate Summary', {
+        views: [{ state: 'frozen', ySplit: 1 }]
+    });
+
+    const headers = ['#', ...selectedColumns.map(col => col.label || col.key)];
+    const headerRowIndex = 1;
+
+    const headerRow = sheet.addRow(headers);
+    headerRow.height = 24;
+    headerRow.eachCell((cell, colNumber) => {
+        cell.font = { bold: true, size: 11, color: { argb: 'FF1E1B4B' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCD3FA' } };
+        cell.alignment = { vertical: 'middle', horizontal: colNumber === 1 ? 'center' : 'left', wrapText: true };
+        cell.border = {
+            top: { style: 'thin', color: { argb: 'FFC4B5FD' } },
+            bottom: { style: 'thin', color: { argb: 'FFC4B5FD' } },
+            left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
+        };
+    });
+
+    candidates.forEach((cand, idx) => {
+        const rowValues = [
+            idx + 1,
+            ...selectedColumns.map(col => getResolvedCellValue(cand, col.key, cellOverrides))
+        ];
+        const row = sheet.addRow(rowValues);
+        const bgArgb = idx % 2 === 0 ? 'FFFFFFFF' : 'FFFAF8FF';
+        row.height = 22;
+        row.eachCell((cell, colNumber) => {
+            cell.font = { size: 10.5, bold: colNumber === 2, color: { argb: 'FF1E293B' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgArgb } };
+            cell.alignment = { vertical: 'middle', horizontal: colNumber === 1 ? 'center' : 'left', wrapText: true };
+            cell.border = {
+                bottom: { style: 'thin', color: { argb: 'FFEDE9FE' } },
+                left: { style: 'thin', color: { argb: 'FFF1F5F9' } },
+                right: { style: 'thin', color: { argb: 'FFF1F5F9' } }
+            };
+        });
+    });
+
+    // Auto-fit column widths based on content
+    sheet.columns.forEach((column, idx) => {
+        if (idx === 0) {
+            column.width = 6;
+            return;
+        }
+        let maxLen = String(headers[idx] || '').length;
+        for (let r = headerRowIndex + 1; r <= sheet.rowCount; r++) {
+            const val = String(sheet.getRow(r).getCell(idx + 1).value || '');
+            const longestLine = val.split('\n').reduce((m, line) => Math.max(m, line.length), 0);
+            if (longestLine > maxLen) maxLen = longestLine;
+        }
+        column.width = Math.min(Math.max(maxLen + 5, 14), 45);
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    return Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
 };
 
 /**
@@ -364,34 +544,99 @@ const shareCandidateWithClient = async (req, res) => {
             }
         }
 
-        // 4. Construct Email Body (Normal body format without logo banner)
+        // 4. Construct Styled Email Body & Excel Sheet Attachment
+        const hiringRequestObj = firstCandidate.hiringRequestId;
+        const positionTitle = hiringRequestObj?.roleDetails?.title || hiringRequestObj?.positionName || 'Open Position';
+        const reqCode = hiringRequestObj?.requestId || '';
+        const summaryStats = buildPositionSummaryStats(candidates, hiringRequestObj);
+
         const excelTableHtml = generateCandidatesExcelHtmlTable(candidates, selectedFields, cellOverrides);
 
-        const introHtml = emailBodyIntro ? `<p style="margin-bottom: 16px; white-space: pre-wrap;">${String(emailBodyIntro).replace(/\n/g, '<br/>')}</p>` : '';
-        const outroHtml = emailBodyOutro ? `<p style="margin-top: 20px; white-space: pre-wrap;">${String(emailBodyOutro).replace(/\n/g, '<br/>')}</p>` : '';
+        const introHtml = emailBodyIntro
+            ? `<p style="margin: 0 0 14px; white-space: pre-wrap;">${escapeHtml(emailBodyIntro).replace(/\n/g, '<br/>')}</p>`
+            : `<p style="margin: 0 0 12px;">Dear Team,</p>
+               <p style="margin: 0 0 10px;">As discussed, please find below the shortlisted candidate${candidates.length > 1 ? 's' : ''} for the <strong>${escapeHtml(positionTitle)}</strong> position${reqCode ? ` (Req ID: ${escapeHtml(reqCode)})` : ''}.</p>
+               <p style="margin: 0 0 16px;">We are sharing the detailed summary for your review, along with the candidate CVs and an Excel sheet with complete information.</p>`;
 
-        const fullHtml = `
-            <div style="font-family: Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #1e293b; max-width: 900px; padding: 6px 0;">
-                ${introHtml || `<p style="margin-bottom: 16px;">Dear Client,<br/><br/>Please find the profile details of the shortlisted candidate${candidates.length > 1 ? 's' : ''} in the table below for your review:</p>`}
-                ${excelTableHtml}
-                ${outroHtml || `<p style="margin-top: 20px;">Please review the profile${candidates.length > 1 ? 's' : ''} and let us know your feedback or preferred interview slots.<br/><br/>Best regards,<br/><strong>Talent Acquisition Team</strong></p>`}
+        const positionBannerHtml = `
+            <div style="background: linear-gradient(90deg, #f3efff 0%, #f8f6ff 100%); background-color: #f3efff; border: 1px solid #e4dcfb; border-radius: 12px; padding: 14px 18px; margin: 14px 0 18px;">
+                <table style="width: 100%; border-collapse: collapse;">
+                    <tr>
+                        <td style="width: 48px; vertical-align: middle;">
+                            <div style="width: 38px; height: 38px; line-height: 38px; text-align: center; border-radius: 50%; background-color: #ede9fe; color: #6d28d9; font-size: 18px; font-weight: 700;">👥</div>
+                        </td>
+                        <td style="vertical-align: middle;">
+                            <div style="font-size: 15px; font-weight: 700; color: #1e1b4b; margin-bottom: 4px;">
+                                Position: <span style="color: #5b21b6;">${escapeHtml(positionTitle)}</span>
+                            </div>
+                            <div style="font-size: 12.5px; color: #475569;">
+                                <span style="margin-right: 18px;">💼 ${summaryStats.count} Candidate${summaryStats.count === 1 ? '' : 's'}</span>
+                                <span style="margin-right: 18px;">📅 ${escapeHtml(summaryStats.expLabel)}</span>
+                                <span style="margin-right: 18px;">📍 ${escapeHtml(summaryStats.topLoc)}</span>
+                                <span>⚡ ${escapeHtml(summaryStats.availLabel)}</span>
+                            </div>
+                        </td>
+                    </tr>
+                </table>
             </div>
         `;
 
-        // 5. Prepare attachments immediately for fast delivery
-        const emailAttachments = files.map(file => ({
-            filename: file.originalname,
-            content: file.buffer,
-            contentType: file.mimetype
-        }));
+        const outroHtml = emailBodyOutro
+            ? `<p style="margin: 18px 0 0; white-space: pre-wrap;">${escapeHtml(emailBodyOutro).replace(/\n/g, '<br/>')}</p>`
+            : `<p style="margin: 18px 0 12px;">Kindly review the profiles and let us know your feedback or the next steps.</p>
+               <p style="margin: 0; color: #334155;">Regards,<br/><strong style="color: #5b21b6;">TalentCIO Recruitment Team</strong></p>`;
 
-        const loggedAttachments = files.map(file => ({
-            filename: file.originalname,
-            url: '',
-            path: '',
-            contentType: file.mimetype,
-            size: file.size
-        }));
+        const fullHtml = `
+            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #1e293b; max-width: 960px; padding: 6px 0;">
+                ${introHtml}
+                ${positionBannerHtml}
+                <div style="font-size: 16px; font-weight: 700; color: #0f172a; margin: 16px 0 8px;">Candidate Summary</div>
+                ${excelTableHtml}
+                ${outroHtml}
+            </div>
+        `;
+
+        // 5. Prepare attachments (uploaded CVs + optional auto-generated Candidate Details Excel sheet)
+        const shouldAttachExcel = String(req.body?.attachExcel ?? 'true').toLowerCase() !== 'false';
+        let excelBuffer = null;
+        let excelFileName = '';
+        const excelMimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+        if (shouldAttachExcel) {
+            excelBuffer = await generateCandidatesExcelBuffer(candidates, selectedFields, cellOverrides);
+            const safeReqSlug = String(reqCode || positionTitle || 'Candidates').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+            excelFileName = `Candidate_Details_${safeReqSlug || 'Summary'}.xlsx`;
+        }
+
+        const emailAttachments = [
+            ...files.map(file => ({
+                filename: file.originalname,
+                content: file.buffer,
+                contentType: file.mimetype
+            })),
+            ...(shouldAttachExcel && excelBuffer ? [{
+                filename: excelFileName,
+                content: excelBuffer,
+                contentType: excelMimeType
+            }] : [])
+        ];
+
+        const loggedAttachments = [
+            ...files.map(file => ({
+                filename: file.originalname,
+                url: '',
+                path: '',
+                contentType: file.mimetype,
+                size: file.size
+            })),
+            ...(shouldAttachExcel && excelBuffer ? [{
+                filename: excelFileName,
+                url: '',
+                path: '',
+                contentType: excelMimeType,
+                size: excelBuffer.length
+            }] : [])
+        ];
 
         // 6. Send Email via Company Email Service (brandEmail: false -> NO LOGO / clean normal body)
         const sendSuccess = await sendEmailForCompany({
@@ -506,15 +751,19 @@ const shareCandidateWithClient = async (req, res) => {
             console.warn('Failed to record HRRAuditLog for sharing candidate:', auditErr.message);
         }
 
-        // Asynchronously upload attachments to Cloudinary in the background for archival
-        if (files.length > 0) {
+        // Asynchronously upload attachments (including generated Excel if enabled) to Cloudinary for archival
+        const archivalBuffers = [
+            ...files.map(file => ({ buffer: file.buffer, filename: file.originalname })),
+            ...(shouldAttachExcel && excelBuffer ? [{ buffer: excelBuffer, filename: excelFileName }] : [])
+        ];
+        if (archivalBuffers.length > 0) {
             setImmediate(async () => {
-                for (const file of files) {
+                for (const item of archivalBuffers) {
                     try {
-                        const cloudUrl = await uploadBufferToCloudinary(file.buffer, file.originalname, 'client_share_attachments');
+                        const cloudUrl = await uploadBufferToCloudinary(item.buffer, item.filename, 'client_share_attachments');
                         if (cloudUrl) {
                             await TAEmailLog.updateOne(
-                                { _id: emailLog._id, 'attachments.filename': file.originalname },
+                                { _id: emailLog._id, 'attachments.filename': item.filename },
                                 { $set: { 'attachments.$.url': cloudUrl, 'attachments.$.path': cloudUrl } }
                             ).catch(() => { });
                         }

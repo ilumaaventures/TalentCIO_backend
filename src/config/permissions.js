@@ -315,6 +315,11 @@ module.exports = [
         "description": "Create, edit, and archive TA email templates"
     },
     {
+        "key": "ta.email_history.client.view",
+        "module": "TA",
+        "description": "View Client Emails tab and client email logs in TA Email History"
+    },
+    {
         "key": "ta.mass_mail",
         "module": "TA",
         "description": "Send mass email to TA candidates"
