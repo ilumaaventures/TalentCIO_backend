@@ -1585,6 +1585,8 @@ const bulkScheduleInterview = async (req, res) => {
             return res.status(404).json({ message: 'No candidates found for the given IDs' });
         }
 
+        const companyTimezone = await getCompanyTimezone(req.companyId);
+
         let scheduled = 0;
         const failed = [];
         const scheduledCandidateNames = [];
