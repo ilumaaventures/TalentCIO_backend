@@ -369,6 +369,10 @@ const candidateSchema = new mongoose.Schema({
             min: 1,
             max: 10
         },
+        aiScreeningScore: {
+            type: Number,
+            min: 0
+        },
         evaluatedBy: { // User who actually submitted the pass/fail
             type: mongoose.Schema.Types.ObjectId,
             ref: 'User'

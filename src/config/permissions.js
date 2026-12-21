@@ -370,6 +370,11 @@ module.exports = [
         "description": "Make hiring decisions for accessible requisitions"
     },
     {
+        "key": "ta.candidate.move_phase",
+        "module": "TA",
+        "description": "Move candidates to the next phase for accessible requisitions"
+    },
+    {
         "key": "ta.candidate.transfer",
         "module": "TA",
         "description": "Transfer candidates across requisitions or into onboarding"
