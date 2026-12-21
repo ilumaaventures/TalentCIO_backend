@@ -2,7 +2,7 @@ const Candidate = require('../model/candidate.model');
 const { HiringRequest } = require('../model/hiringRequest.model');
 const { parseCV } = require('../utils/cvParser');
 const { isDynamicHiringRequest } = require('../utils/phaseTemplateUtils');
-const { TA_CAPABILITIES, canAccessCandidateForCapability, canAccessHiringRequestForCapability } = require('../utils/candidateAccess');
+const { TA_CAPABILITIES, ensureCandidateCapability, canAccessHiringRequestForCapability } = require('../utils/candidateAccess');
 const { extractPublicIdFromUrl } = require('../../../utils/cloudinaryHelper');
 
 // Upload resume to Cloudinary
@@ -116,7 +116,7 @@ const uploadLogoResume = async (req, res) => {
             return res.status(404).json({ message: 'Candidate not found' });
         }
 
-        const canEdit = await canAccessCandidateForCapability(candidate, req.user, TA_CAPABILITIES.EDIT, req.companyId);
+        const { hasAccess: canEdit } = await ensureCandidateCapability(candidate, req.companyId, req.user, TA_CAPABILITIES.EDIT);
         if (!canEdit) {
             return res.status(403).json({ message: 'Forbidden: You do not have permission to update this candidate' });
         }
@@ -156,7 +156,7 @@ const deleteLogoResume = async (req, res) => {
             return res.status(404).json({ message: 'Candidate not found' });
         }
 
-        const canEdit = await canAccessCandidateForCapability(candidate, req.user, TA_CAPABILITIES.EDIT, req.companyId);
+        const { hasAccess: canEdit } = await ensureCandidateCapability(candidate, req.companyId, req.user, TA_CAPABILITIES.EDIT);
         if (!canEdit) {
             return res.status(403).json({ message: 'Forbidden: You do not have permission to update this candidate' });
         }
