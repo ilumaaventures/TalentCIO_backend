@@ -20,7 +20,7 @@ const DEFAULT_PAYROLL_CONFIG = {
   gratuityRate: 0.0481,
   defaultWorkingDays: 30,
   defaultInsurance: 0,
-  ltaMaxPercent: 0.0833,
+  ltaMaxPercent: 0,
   standardMonthlyHours: 160,
   compensationTypeDefaults: {},
   displayPreferences: {},
