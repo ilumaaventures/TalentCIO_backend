@@ -1337,15 +1337,14 @@ const getMyScheduledInterviews = async (req, res) => {
 const evaluateInterviewRound = async (req, res) => {
     try {
         const { id, roundId } = req.params;
-        const { status, feedback, rating, skillRatings } = req.body;
+        const { status, feedback, rating, skillRatings, aiScreeningScore } = req.body;
+        const parsedAiScore = (aiScreeningScore !== undefined && aiScreeningScore !== null && aiScreeningScore !== '' && !isNaN(Number(aiScreeningScore)))
+            ? Number(aiScreeningScore)
+            : undefined;
 
         const validStatuses = ['Passed', 'Failed', 'Skipped', 'Did Not Turn Up', 'Did not turn up', 'Left in between', 'Left In Between'];
         if (!validStatuses.includes(status)) {
             return res.status(400).json({ message: 'Status must be Passed, Failed, Skipped, Did Not Turn Up, or Left in between' });
-        }
-
-        if (!feedback) {
-            return res.status(400).json({ message: 'Feedback is required for evaluation' });
         }
 
         const { candidate, viewOnlyBlocked } = await findCandidateForTenant(id, req.companyId, { requireWrite: true });
@@ -1359,6 +1358,9 @@ const evaluateInterviewRound = async (req, res) => {
         const isSyntheticPhase2 = roundId === 'phase2-imported-interview' || roundId === 'phase2-imported-interview-summary';
 
         if (isSyntheticPhase2) {
+            if (!feedback && parsedAiScore === undefined) {
+                return res.status(400).json({ message: 'Feedback is required for evaluation' });
+            }
             const { hasAccess } = await ensureCandidateCapability(
                 candidate,
                 req.companyId,
@@ -1378,6 +1380,7 @@ const evaluateInterviewRound = async (req, res) => {
                 status: status || candidate.phase2InterviewStatus || 'Passed',
                 feedback: feedback !== undefined ? feedback : (candidate.phase2InterviewerFeedback || ''),
                 rating: (parsedRating >= 1 && parsedRating <= 10) ? parsedRating : undefined,
+                ...(parsedAiScore !== undefined ? { aiScreeningScore: parsedAiScore } : {}),
                 evaluatedBy: req.user._id,
                 evaluatedAt: new Date(),
                 skillRatings: (skillRatings && Array.isArray(skillRatings)) ? skillRatings.map(sr => ({
@@ -1452,8 +1455,17 @@ const evaluateInterviewRound = async (req, res) => {
             return res.status(403).json({ message: 'Forbidden: You are not authorized to evaluate this round' });
         }
 
+        const hasAiScreeningScore = parsedAiScore !== undefined
+            || (round.aiScreeningScore !== undefined && round.aiScreeningScore !== null);
+        if (!feedback && !hasAiScreeningScore) {
+            return res.status(400).json({ message: 'Feedback is required for evaluation' });
+        }
+
         round.status = status;
-        round.feedback = feedback;
+        round.feedback = feedback !== undefined ? feedback : (round.feedback || '');
+        if (parsedAiScore !== undefined) {
+            round.aiScreeningScore = parsedAiScore;
+        }
         round.evaluatedBy = req.user._id;
         round.evaluatedAt = new Date();
 
@@ -1641,6 +1653,14 @@ const bulkScheduleInterview = async (req, res) => {
                         mergedCustomFields.push({ key: 'Meeting Link', value: String(perCandidateSchedule.meetingLink) });
                     }
 
+                    const rawAiScore = perCandidateSchedule?.aiScreeningScore;
+                    const parsedAiScore = (rawAiScore !== undefined && rawAiScore !== null && rawAiScore !== '' && !isNaN(Number(rawAiScore)))
+                        ? Number(rawAiScore)
+                        : undefined;
+                    const rawFeedback = perCandidateSchedule?.feedback !== undefined
+                        ? String(perCandidateSchedule.feedback).trim()
+                        : '';
+
                     const newRound = {
                         levelName: String(roundConfig.levelName || 'Round 1').trim() || 'Round 1',
                         assignAfterStage: normalizedAnchor,
@@ -1650,6 +1670,8 @@ const bulkScheduleInterview = async (req, res) => {
                         status: 'Pending',
                         scheduledDate: parseScheduledDateWithTimezone(effectiveScheduledDate, companyTimezone),
                         phase: roundPhase,
+                        ...(parsedAiScore !== undefined ? { aiScreeningScore: parsedAiScore } : {}),
+                        ...(rawFeedback ? { feedback: rawFeedback } : {}),
                         customFields: mergedCustomFields,
                         emailTemplateId: roundConfig.emailTemplateId || null,
                         emailAccountId: roundConfig.emailAccountId || null,

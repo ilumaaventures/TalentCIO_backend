@@ -25,7 +25,7 @@ const GLOBAL_CAPABILITY_PERMISSION_MAP = {
 
 const ASSIGNED_CAPABILITY_PERMISSION_MAP = {
     [TA_CAPABILITIES.VIEW]: ['ta.candidate.manage.assigned', 'ta.candidate.view', 'ta.view', 'ta.analytics.assigned'],
-    [TA_CAPABILITIES.EDIT]: ['ta.candidate.manage.assigned', 'ta.candidate.edit', 'ta.edit'],
+    [TA_CAPABILITIES.EDIT]: ['ta.candidate.manage.assigned', 'ta.candidate.edit', 'ta.candidate.move_phase', 'ta.edit'],
     [TA_CAPABILITIES.SCHEDULE_INTERVIEW]: ['ta.candidate.manage.assigned', 'ta.candidate.edit', 'ta.edit'],
     [TA_CAPABILITIES.EVALUATE_ROUND]: ['ta.candidate.manage.assigned', 'ta.interview.evaluate', 'ta.candidate.edit'],
     [TA_CAPABILITIES.MAKE_DECISION]: ['ta.candidate.manage.assigned', 'ta.candidate.make_decision', 'ta.candidate.edit', 'ta.interview.evaluate'],
