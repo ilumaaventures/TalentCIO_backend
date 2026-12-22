@@ -45,12 +45,13 @@ const extractAnnualBenefits = (rawBreakup = {}) => {
       const freq = String(item.frequency || 'annually').toLowerCase();
       const mult = FREQ_MULTIPLIER[freq] || 1;
       const amount = Number(item.amount) || 0;
+      const perPayout = mult > 1 ? Math.round((amount / mult) * 100) / 100 : amount;
       return {
         name: item.name || 'Custom Allowance',
         frequency: freq,
-        perPayoutAmount: amount,
+        perPayoutAmount: perPayout,
         payoutCount: mult,
-        annualAmount: Math.round(amount * mult * 100) / 100,
+        annualAmount: Math.round(amount * 100) / 100,
         includeInCTC: item.addedInAnnualCTC !== false && item.includeInCTC !== false
       };
     });
@@ -61,12 +62,13 @@ const extractAnnualBenefits = (rawBreakup = {}) => {
       const freq = String(item.frequency || 'annually').toLowerCase();
       const mult = FREQ_MULTIPLIER[freq] || 1;
       const amount = Number(item.amount) || 0;
+      const perPayout = mult > 1 ? Math.round((amount / mult) * 100) / 100 : amount;
       return {
         name: item.name || 'Bonus',
         frequency: freq,
-        perPayoutAmount: amount,
+        perPayoutAmount: perPayout,
         payoutCount: mult,
-        annualAmount: Math.round(amount * mult * 100) / 100,
+        annualAmount: Math.round(amount * 100) / 100,
         includeInCTC: item.addedInAnnualCTC !== false && item.includeInCTC !== false
       };
     });

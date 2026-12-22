@@ -470,11 +470,11 @@ const buildSalaryTableXml = (arg1 = [], arg2 = [], arg3 = [], arg4 = {}, arg5 = 
         const amt = parseNum(item.amount);
         const freq = String(item.frequency || defaultFreq).toLowerCase();
         const scheduleNote = getPayoutScheduleNote(freq);
-        if (freq === 'quarterly') return { amt, annual: amt * 4, label: scheduleNote, freq };
-        if (freq === 'semi_annually' || freq === 'semi-annually') return { amt, annual: amt * 2, label: scheduleNote, freq };
+        if (freq === 'quarterly') return { amt, annual: amt, label: scheduleNote, freq };
+        if (freq === 'semi_annually' || freq === 'semi-annually') return { amt, annual: amt, label: scheduleNote, freq };
         if (freq === 'annually') return { amt, annual: amt, label: scheduleNote, freq };
         if (freq === 'one_time') return { amt, annual: amt, label: scheduleNote, freq };
-        return { amt, annual: amt * 12, label: scheduleNote, freq: 'monthly' };
+        return { amt, annual: amt, label: scheduleNote, freq: 'monthly' };
     };
 
     let bonusFromCustom = 0;

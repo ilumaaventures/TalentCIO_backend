@@ -126,13 +126,7 @@ const computeSalaryBreakupDetails = (salaryData = {}, config = null) => {
                         const freq = String(item.frequency || 'monthly').toLowerCase();
                         let annualAmt = amt * 12;
                         let monthlyText = formatCurrency(amt);
-                        if (freq === 'quarterly') {
-                            annualAmt = amt * 4;
-                            monthlyText = '—';
-                        } else if (freq === 'semi_annually' || freq === 'semi-annually') {
-                            annualAmt = amt * 2;
-                            monthlyText = '—';
-                        } else if (freq === 'annually' || freq === 'one_time') {
+                        if (freq === 'quarterly' || freq === 'semi_annually' || freq === 'semi-annually' || freq === 'annually' || freq === 'one_time') {
                             annualAmt = amt;
                             monthlyText = '—';
                         }
@@ -152,16 +146,8 @@ const computeSalaryBreakupDetails = (salaryData = {}, config = null) => {
                     if (amt > 0) {
                         const inCTC = item.addedInAnnualCTC !== false && item.inCTC !== false && item.includeInCTC !== false;
                         const freq = String(item.frequency || 'annually').toLowerCase();
-                        let annualAmt = amt;
-                        let monthlyText = '—';
-                        if (freq === 'monthly') {
-                            annualAmt = amt * 12;
-                            monthlyText = formatCurrency(amt);
-                        } else if (freq === 'quarterly') {
-                            annualAmt = amt * 4;
-                        } else if (freq === 'semi_annually' || freq === 'semi-annually') {
-                            annualAmt = amt * 2;
-                        }
+                        const annualAmt = amt;
+                        const monthlyText = freq === 'monthly' ? formatCurrency(amt) : '—';
                         const note = getScheduleNote(freq);
                         earningsList.push({
                             name: inCTC ? `${item.name || 'Bonus'} (${note})` : `${item.name || 'Bonus'} (${note} · Outside CTC)`,

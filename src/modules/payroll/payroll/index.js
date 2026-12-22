@@ -269,12 +269,7 @@ const buildMasterSalaryStructure = (source = {}, configInput = {}) => {
   };
 
   const getAnnualItemVal = (item) => {
-    const amt = Number(item.amount) || 0;
-    const freq = String(item.frequency || 'semi_annually').toLowerCase();
-    if (freq === 'semi_annually' || freq === 'semi-annually') return amt * 2;
-    if (freq === 'quarterly') return amt * 4;
-    if (freq === 'monthly') return amt * 12;
-    return amt;
+    return Number(item.amount) || 0;
   };
 
   // Monthly allowances: regular monthly additions that affect monthly gross & net take-home
