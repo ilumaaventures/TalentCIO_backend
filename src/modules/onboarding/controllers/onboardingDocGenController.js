@@ -380,6 +380,8 @@ const getPopulatedDocumentBuffer = async (employee, company, templateUrl, defaul
     try {
         doc.render({
             offer_date: formatDate(employee.offerDate || new Date()),
+            effective_date: formatDate(employee.joiningDate || employee.offerDate || new Date()),
+            effectiveDate: formatDate(employee.joiningDate || employee.offerDate || new Date()),
             employee_full_name: fullName,
             employee_first_name: employee.firstName,
             employee_last_name: employee.lastName,

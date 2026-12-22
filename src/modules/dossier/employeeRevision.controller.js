@@ -2043,6 +2043,8 @@ const downloadRevisionLetter = async (req, res) => {
 
         const templateId = req.query.templateId || req.body?.templateId || null;
         const customContent = req.query.customContent || req.body?.customContent || null;
+        const effectiveDate = req.query.effectiveDate || req.body?.effectiveDate || null;
+        const reason = req.query.reason || req.body?.reason || null;
 
         const result = await generateAndDispatchRevisionLetter({
             userId: employeeId,
@@ -2053,7 +2055,9 @@ const downloadRevisionLetter = async (req, res) => {
                 sendEmail: false,
                 saveToDossier: false,
                 templateId,
-                customContent
+                customContent,
+                effectiveDate,
+                reason
             }
         });
 

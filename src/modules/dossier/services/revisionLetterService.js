@@ -453,12 +453,14 @@ const getTemplateBuffer = async (company, requestedTemplateId = null) => {
 /**
  * Builds data dictionary for letter rendering
  */
-const buildRevisionLetterData = ({ user, profile, revision, company, config }) => {
+const buildRevisionLetterData = ({ user, profile, revision, company, config, options = {} }) => {
     const salaryData = revision?.metadata?.salaryBreakup || profile?.compensation?.salaryBreakup || profile?.compensation || {};
     const breakupDetails = computeSalaryBreakupDetails(salaryData, config);
 
     const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Employee';
-    const effectiveDateStr = formatDate(revision?.effectiveDate || new Date());
+    const rawEffectiveDate = options?.effectiveDate || revision?.effectiveDate || profile?.employment?.joiningDate || new Date();
+    const effectiveDateStr = formatDate(rawEffectiveDate);
+    const resolvedReason = options?.reason || revision?.reason || 'Annual Appraisal & Hike';
     const hrUser = revision?.createdBy || {};
     const hrName = hrUser.firstName ? `${hrUser.firstName} ${hrUser.lastName || ''}`.trim() : 'Authorized Signatory';
     const hrDesignation = hrUser.designation || 'Human Resources';
@@ -474,6 +476,7 @@ const buildRevisionLetterData = ({ user, profile, revision, company, config }) =
         company_website: company?.website || '—',
         offer_date: effectiveDateStr,
         effective_date: effectiveDateStr,
+        effectiveDate: effectiveDateStr,
         employee_full_name: fullName,
         employee_first_name: user.firstName || 'Employee',
         employee_last_name: user.lastName || '',
@@ -497,8 +500,8 @@ const buildRevisionLetterData = ({ user, profile, revision, company, config }) =
         basic: formatCurrency(breakupDetails.basicVal),
         hra: formatCurrency(breakupDetails.hraVal),
         special_allowance: formatCurrency(breakupDetails.specialVal),
-        revision_reason: revision?.reason || 'Annual Appraisal & Hike',
-        reason_for_revision: revision?.reason || 'Annual Appraisal & Hike',
+        revision_reason: resolvedReason,
+        reason_for_revision: resolvedReason,
         net_take_home: formatCurrency(breakupDetails.netMonthly),
         monthly_net: formatCurrency(breakupDetails.netMonthly),
         annual_net: formatCurrency(breakupDetails.totals?.annualNet || breakupDetails.netMonthly * 12),
@@ -589,7 +592,7 @@ const generateRevisionLetterBuffer = async ({
 }) => {
     const effectiveTemplateId = templateId || options?.templateId || revision?.metadata?.templateId || null;
     const templateInfo = await getTemplateBuffer(company, effectiveTemplateId);
-    const { renderData, breakupDetails } = buildRevisionLetterData({ user, profile, revision, company, config });
+    const { renderData, breakupDetails } = buildRevisionLetterData({ user, profile, revision, company, config, options });
 
     try {
         let baseBuffer = templateInfo.buffer;
@@ -684,6 +687,10 @@ const generateAndDispatchRevisionLetter = async ({
         revision = await EmployeeRevision.findOne({ companyId, employeeId: user._id, status: { $in: ['active', 'scheduled'] } })
             .sort({ effectiveDate: -1, createdAt: -1 });
     }
+    if (!revision) {
+        revision = await EmployeeRevision.findOne({ companyId, employeeId: user._id })
+            .sort({ effectiveDate: -1, createdAt: -1 });
+    }
 
     const docxBuffer = await generateRevisionLetterBuffer({
         user,
@@ -692,11 +699,12 @@ const generateAndDispatchRevisionLetter = async ({
         company,
         config,
         templateId: options.templateId || null,
-        customContent: options.customContent || revision?.metadata?.customTemplateContent || null
+        customContent: options.customContent || revision?.metadata?.customTemplateContent || null,
+        options
     });
 
     const safeName = `${user.firstName}_${user.lastName || ''}`.replace(/[^a-zA-Z0-9]/g, '_').replace(/_+/g, '_').trim();
-    const effectiveDateLabel = formatDateLabel(revision?.effectiveDate);
+    const effectiveDateLabel = formatDateLabel(options?.effectiveDate || revision?.effectiveDate);
     const filename = `${safeName}.docx`;
 
     let fileUrl = '';
@@ -759,7 +767,7 @@ const generateAndDispatchRevisionLetter = async ({
     if (shouldSendEmail) {
         const recipientEmail = String(profile?.contact?.workEmail || profile?.contact?.personalEmail || user.email || '').trim();
         if (recipientEmail) {
-            const effectiveFormatted = formatDate(revision?.effectiveDate || new Date());
+            const effectiveFormatted = formatDate(options?.effectiveDate || revision?.effectiveDate || new Date());
             const annualCtcFormatted = formatCurrency(revision?.metadata?.salaryBreakup?.annualCTC || profile.compensation?.ctc * 12 || 0);
 
             const emailSubject = options.emailSubject || `Revised Offer Letter & Compensation Restructure - ${company?.name || 'Company'}`;
