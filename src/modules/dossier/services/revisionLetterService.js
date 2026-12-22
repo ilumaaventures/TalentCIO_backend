@@ -705,14 +705,16 @@ const generateAndDispatchRevisionLetter = async ({
 
     const safeName = `${user.firstName}_${user.lastName || ''}`.replace(/[^a-zA-Z0-9]/g, '_').replace(/_+/g, '_').trim();
     const effectiveDateLabel = formatDateLabel(options?.effectiveDate || revision?.effectiveDate);
+    const effectiveDateFormatted = formatDate(options?.effectiveDate || revision?.effectiveDate || new Date());
     const filename = `${safeName}.docx`;
+    const dossierDocTitle = `Revised Offer Letter (${effectiveDateFormatted})`;
 
     let fileUrl = '';
     const shouldSaveToDossier = options.saveToDossier === true || options.saveToDossier === 'true';
     const shouldSendEmail = options.sendEmail === true || options.sendEmail === 'true';
     let dossierSaved = false;
 
-    // 1. Upload to Cloudinary & Save to Dossier
+    // 1. Upload to Cloudinary & Save to Dossier (Custom Files section with Verified status)
     if (process.env.CLOUDINARY_CLOUD_NAME) {
         try {
             const uploaded = await uploadBufferToCloudinary(
@@ -723,14 +725,17 @@ const generateAndDispatchRevisionLetter = async ({
             fileUrl = uploaded.secure_url;
 
             if (shouldSaveToDossier) {
+                const now = new Date();
                 profile.documents = profile.documents || [];
                 profile.documents.push({
-                    category: 'Offer Letter',
-                    title: filename,
+                    category: 'Other',
+                    title: dossierDocTitle,
                     fileName: filename,
                     url: fileUrl,
-                    uploadDate: new Date(),
+                    uploadDate: now,
                     verificationStatus: 'Verified',
+                    verifiedAt: now,
+                    verifiedBy: hrUserId || user._id,
                     uploadedBy: hrUserId || user._id
                 });
                 await profile.save();
@@ -743,14 +748,17 @@ const generateAndDispatchRevisionLetter = async ({
 
     if (shouldSaveToDossier && !dossierSaved) {
         try {
+            const now = new Date();
             profile.documents = profile.documents || [];
             profile.documents.push({
-                category: 'Offer Letter',
-                title: filename,
+                category: 'Other',
+                title: dossierDocTitle,
                 fileName: filename,
                 url: fileUrl || `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${docxBuffer.toString('base64')}`,
-                uploadDate: new Date(),
+                uploadDate: now,
                 verificationStatus: 'Verified',
+                verifiedAt: now,
+                verifiedBy: hrUserId || user._id,
                 uploadedBy: hrUserId || user._id
             });
             await profile.save();
@@ -813,7 +821,7 @@ const generateAndDispatchRevisionLetter = async ({
                     type: 'general',
                     templateName: 'Revised Offer Letter',
                     attachments: [{ filename, url: fileUrl }],
-                    dossierCategory: 'Offer Letter',
+                    dossierCategory: 'Other',
                     dossierSaved: shouldSaveToDossier && Boolean(fileUrl),
                     sentAt: new Date(),
                     notes: `Revised offer letter generated for revision effective ${effectiveFormatted}`
