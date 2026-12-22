@@ -785,11 +785,35 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
   }));
   const customAllowancesSum = roundAmount(proratedCustomAllowances.reduce((sum, a) => sum + a.amount, 0));
 
-  const totalProratedEarnings = roundAmount(
-    proratedBasic + proratedHra + proratedSpecial + proratedFlexi +
-    proratedBroadband + proratedPetrol + proratedLta + proratedConveyance +
-    proratedMedical + customAllowancesSum
+  const ltaComp = config.salaryComponents?.find(
+    c => c.id === 'lta' || (c.name && c.name.toLowerCase() === 'lta') || (c.name && c.name.toLowerCase().includes('leave travel'))
   );
+  const isLtaDeduction = Boolean(master.useSalaryComponents && config.salaryComponents?.length && ltaComp && ltaComp.type === 'deduction');
+
+  const proratedEarningsMap = {};
+  if (master.earningsMap) {
+    Object.entries(master.earningsMap).forEach(([k, v]) => {
+      proratedEarningsMap[k] = roundAmount((Number(v) || 0) * prorationRatio);
+    });
+  }
+
+  const proratedDeductionsMap = {};
+  if (master.deductionsMap) {
+    Object.entries(master.deductionsMap).forEach(([k, v]) => {
+      proratedDeductionsMap[k] = roundAmount((Number(v) || 0) * prorationRatio);
+    });
+  }
+  const dynamicGrossDeductionsSum = roundAmount((master.dynamicGrossDeductionsSum || 0) * prorationRatio);
+  const dynamicFlexiDeductionsSum = roundAmount((master.dynamicFlexiDeductionsSum || 0) * prorationRatio);
+
+  const hasDynamicEarningsMap = master.useSalaryComponents && config.salaryComponents?.length && Object.keys(proratedEarningsMap).length > 0;
+  const totalProratedEarnings = hasDynamicEarningsMap
+    ? roundAmount(Object.values(proratedEarningsMap).reduce((sum, v) => sum + v, 0) + customAllowancesSum)
+    : roundAmount(
+        proratedBasic + proratedHra + proratedSpecial + proratedFlexi +
+        proratedBroadband + proratedPetrol + (isLtaDeduction ? 0 : proratedLta) + proratedConveyance +
+        proratedMedical + customAllowancesSum
+      );
 
   let pfEmployee = 0, pfEmployer = 0;
   if (master.pfEnabled && master.basicMaster > 0 && master.monthlyCTC > 0) {
@@ -842,15 +866,8 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
   const otherDeductionsSum = roundAmount(adjOtherDeductions.reduce((sum, d) => sum + d.amount, 0));
 
   const totalDeductions = roundAmount(
-    pfEmployee + esiEmployee + professionalTax + tds + lwfEmployee + customDeductionsSum + otherDeductionsSum
+    pfEmployee + esiEmployee + professionalTax + tds + lwfEmployee + customDeductionsSum + otherDeductionsSum + dynamicGrossDeductionsSum
   );
-
-  const proratedEarningsMap = {};
-  if (master.earningsMap) {
-    Object.entries(master.earningsMap).forEach(([k, v]) => {
-      proratedEarningsMap[k] = roundAmount((Number(v) || 0) * prorationRatio);
-    });
-  }
 
   const finalTotalEarnings = roundAmount(totalProratedEarnings + otherEarningsSum);
   const netSalary = roundAmount(Math.max(0, finalTotalEarnings - totalDeductions));
@@ -888,7 +905,7 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
       flexiAmount: proratedFlexi,
       broadband: proratedBroadband,
       petrol: proratedPetrol,
-      lta: proratedLta,
+      lta: isLtaDeduction ? 0 : proratedLta,
       conveyance: proratedConveyance,
       medicalAllowance: proratedMedical,
       customAllowances: proratedCustomAllowances,
@@ -910,7 +927,12 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
     customDeductionsSum,
     otherDeductions: adjOtherDeductions,
     otherDeductionsSum,
+    deductionsMap: proratedDeductionsMap,
+    masterDeductions: master.deductionsMap || {},
+    dynamicGrossDeductionsSum,
+    dynamicFlexiDeductionsSum,
     deductions: {
+      ...proratedDeductionsMap,
       pfEmployee,
       esiEmployee,
       professionalTax,

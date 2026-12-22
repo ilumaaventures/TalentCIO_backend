@@ -664,6 +664,7 @@ exports.getActivePayrollEmployees = async (req, res) => {
         ptEnabled: comp.salaryBreakup?.ptEnabled ?? rawBreakup.ptEnabled ?? true,
         lwfEnabled: comp.salaryBreakup?.lwfEnabled ?? rawBreakup.lwfEnabled ?? true,
         gratuityEnabled: comp.salaryBreakup?.gratuityEnabled ?? rawBreakup.gratuityEnabled ?? true,
+        ltaEnabled: comp.salaryBreakup?.ltaEnabled ?? rawBreakup.ltaEnabled ?? true,
         basicPercent: comp.salaryBreakup?.basicPercent || rawBreakup.basicPercent || config.basicPercent || 0.5,
         hraPercent: comp.salaryBreakup?.hraPercent || rawBreakup.hraPercent || config.hraPercent || 0.5,
         reimbursements: empReimbs,
@@ -685,6 +686,7 @@ exports.getActivePayrollEmployees = async (req, res) => {
           lta: existing.earnings?.lta || 0,
           conveyance: existing.earnings?.conveyance || 0,
           medicalAllowance: existing.earnings?.medicalAllowance || 0,
+          earningsMap: existing.earnings?.earningsMap || {},
           totalEarnings: existing.earnings?.totalEarnings || 0,
           grossSalary: existing.earnings?.totalEarnings || 0,
           pfEmployee: existing.deductions?.pfEmployee || 0,
@@ -694,6 +696,8 @@ exports.getActivePayrollEmployees = async (req, res) => {
           lwfEmployee: existing.deductions?.lwfEmployee || 0,
           loanDeduction: existing.deductions?.loanDeduction || 0,
           advanceDeduction: existing.deductions?.advanceDeduction || 0,
+          deductionsMap: existing.deductions?.deductionsMap || {},
+          masterDeductions: existing.deductions?.deductionsMap || {},
           totalDeductions: existing.deductions?.totalDeductions || 0,
           pfEmployer: existing.employerContributions?.pfEmployer || 0,
           esiEmployer: existing.employerContributions?.esiEmployer || 0,
@@ -807,6 +811,7 @@ exports.getActivePayrollEmployees = async (req, res) => {
           hra: snapshot.master?.hraMaster,
           specialAllowance: snapshot.master?.specialAllowance
         },
+        masterDeductions: snapshot.masterDeductions || snapshot.master?.deductionsMap || {},
         deductions: {
           pfEmployee: snapshot.pfEmployee || 0,
           esiEmployee: snapshot.esiEmployee || 0,
@@ -1038,7 +1043,7 @@ exports.processPayroll = async (req, res) => {
           flexiAmount: snapshot.flexi || 0,
           broadband: snapshot.broadband || 0,
           petrol: snapshot.petrol || 0,
-          lta: snapshot.lta || 0,
+          lta: snapshot.earnings?.lta ?? (snapshot.lta || 0),
           specialAllowance: snapshot.specialAllowance || 0,
           overtime,
           conveyance: snapshot.conveyance || 0,
@@ -1236,7 +1241,7 @@ exports.previewPayroll = async (req, res) => {
     if (snapshot.flexi > 0) previewEarningsLineItems.push({ id: 'flexi', name: 'Flexi Allowance', rate: snapshot.flexi, monthly: snapshot.flexi, arrear: '-', amount: snapshot.flexi });
     if (snapshot.broadband > 0) previewEarningsLineItems.push({ id: 'broadband', name: 'Broadband Allowance', rate: snapshot.broadband, monthly: snapshot.broadband, arrear: '-', amount: snapshot.broadband });
     if (snapshot.petrol > 0) previewEarningsLineItems.push({ id: 'petrol', name: 'Petrol / Fuel Allowance', rate: snapshot.petrol, monthly: snapshot.petrol, arrear: '-', amount: snapshot.petrol });
-    if (snapshot.lta > 0) previewEarningsLineItems.push({ id: 'lta', name: 'Leave Travel Allowance (LTA)', rate: snapshot.lta, monthly: snapshot.lta, arrear: '-', amount: snapshot.lta });
+    if ((snapshot.earnings?.lta ?? snapshot.lta) > 0) previewEarningsLineItems.push({ id: 'lta', name: 'Leave Travel Allowance (LTA)', rate: snapshot.earnings?.lta ?? snapshot.lta, monthly: snapshot.earnings?.lta ?? snapshot.lta, arrear: '-', amount: snapshot.earnings?.lta ?? snapshot.lta });
     if (snapshot.conveyance > 0) previewEarningsLineItems.push({ id: 'conveyance', name: 'Conveyance Allowance', rate: snapshot.conveyance, monthly: snapshot.conveyance, arrear: '-', amount: snapshot.conveyance });
     if (snapshot.medicalAllowance > 0) previewEarningsLineItems.push({ id: 'medical', name: 'Medical Allowance', rate: snapshot.medicalAllowance, monthly: snapshot.medicalAllowance, arrear: '-', amount: snapshot.medicalAllowance });
     if (Array.isArray(snapshot.customAllowances)) {
@@ -1949,7 +1954,8 @@ exports.generatePayslip = async (req, res) => {
         Object.entries(earnings.earningsMap).forEach(([key, val]) => {
           const amt = Number(val) || 0;
           if (amt > 0 && !standardKeys.has(key) && !earningsLineItems.some(e => e.id === key)) {
-            const label = key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, ch => ch.toUpperCase());
+            const compDef = (config.salaryComponents || []).find(c => c.id === key);
+            const label = compDef?.name || key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, ch => ch.toUpperCase());
             earningsLineItems.push({ id: key, name: label, rate: amt, monthly: amt, arrear: '-', amount: amt });
           }
         });
@@ -2018,8 +2024,10 @@ exports.generatePayslip = async (req, res) => {
       const standardDedKeys = new Set(['pf', 'pfEmployee', 'esi', 'esiEmployee', 'pt', 'professionalTax', 'tds', 'lwf', 'lwfEmployee', 'loan', 'loanDeduction', 'advance', 'advanceDeduction']);
       Object.entries(deductions.deductionsMap).forEach(([key, val]) => {
         const amt = Number(val) || 0;
-        if (amt > 0 && !standardDedKeys.has(key) && !deductionsLineItems.some(d => d.id === key)) {
-          const label = key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, ch => ch.toUpperCase());
+        const compDef = (config.salaryComponents || []).find(c => c.id === key);
+        const isFlexiBenefit = Boolean(compDef && (compDef.deductFromFlexi === true || compDef.includeInCTC === true));
+        if (amt > 0 && !isFlexiBenefit && !standardDedKeys.has(key) && !deductionsLineItems.some(d => d.id === key)) {
+          const label = compDef?.name || key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, ch => ch.toUpperCase());
           deductionsLineItems.push({ id: key, name: label, amount: amt });
         }
       });
