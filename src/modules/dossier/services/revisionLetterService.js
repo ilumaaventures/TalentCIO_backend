@@ -106,16 +106,53 @@ const computeSalaryBreakupDetails = (salaryData = {}, config = null) => {
                     }
                 });
 
-                // Custom allowances from salaryData
+                // Custom allowances & bonuses from salaryData
+                const getScheduleNote = (freq) => {
+                    switch (String(freq || 'monthly').toLowerCase()) {
+                        case 'monthly': return 'will be paid monthly';
+                        case 'quarterly': return 'will be paid in four equal tranche of three months';
+                        case 'semi_annually':
+                        case 'semi-annually': return 'will be paid in two equal tranche of six months';
+                        case 'annually': return 'will be paid annually';
+                        case 'one_time': return 'will be paid one-time';
+                        default: return 'will be paid monthly';
+                    }
+                };
                 const customAllowances = Array.isArray(salaryData.customAllowances) ? salaryData.customAllowances : (Array.isArray(salaryData.otherAllowances) ? salaryData.otherAllowances : []);
                 customAllowances.forEach(item => {
                     const amt = parseFloat(item.amount) || 0;
                     if (amt > 0) {
                         const inCTC = item.addedInAnnualCTC !== false && item.inCTC !== false && item.includeInCTC !== false;
+                        const freq = String(item.frequency || 'monthly').toLowerCase();
+                        let annualAmt = amt * 12;
+                        let monthlyText = formatCurrency(amt);
+                        if (freq === 'quarterly' || freq === 'semi_annually' || freq === 'semi-annually' || freq === 'annually' || freq === 'one_time') {
+                            annualAmt = amt;
+                            monthlyText = '—';
+                        }
+                        const note = getScheduleNote(freq);
                         earningsList.push({
-                            name: inCTC ? (item.name || 'Custom Allowance') : `${item.name || 'Custom Allowance'} (Outside CTC)`,
-                            monthly: formatCurrency(amt),
-                            annual: formatCurrency(amt * 12),
+                            name: inCTC ? `${item.name || 'Custom Allowance'} (${note})` : `${item.name || 'Custom Allowance'} (${note} · Outside CTC)`,
+                            monthly: monthlyText,
+                            annual: formatCurrency(annualAmt),
+                            inCTC
+                        });
+                    }
+                });
+
+                const bonusesList = Array.isArray(salaryData.bonuses) ? salaryData.bonuses : [];
+                bonusesList.forEach(item => {
+                    const amt = parseFloat(item.amount) || 0;
+                    if (amt > 0) {
+                        const inCTC = item.addedInAnnualCTC !== false && item.inCTC !== false && item.includeInCTC !== false;
+                        const freq = String(item.frequency || 'annually').toLowerCase();
+                        const annualAmt = amt;
+                        const monthlyText = freq === 'monthly' ? formatCurrency(amt) : '—';
+                        const note = getScheduleNote(freq);
+                        earningsList.push({
+                            name: inCTC ? `${item.name || 'Bonus'} (${note})` : `${item.name || 'Bonus'} (${note} · Outside CTC)`,
+                            monthly: monthlyText,
+                            annual: formatCurrency(annualAmt),
                             inCTC
                         });
                     }
@@ -307,6 +344,7 @@ const computeSalaryBreakupDetails = (salaryData = {}, config = null) => {
         useSalaryComponents: !isNonStructured,
         rawSalary: rawSal,
         customAllowances: rawSal.customAllowances || rawSal.otherAllowances || [],
+        bonuses: rawSal.bonuses || [],
         basic: isNonStructured ? parseN(rawSal.flatSalary || rawSal.basic || monthlyCTC) : parseN(rawSal.basic || basicVal),
         hra: isNonStructured ? 0 : parseN(rawSal.hra || hraVal),
         flexi: isNonStructured ? 0 : parseN(rawSal.flexi || rawSal.flexiAmount || master?.flexi || 0),

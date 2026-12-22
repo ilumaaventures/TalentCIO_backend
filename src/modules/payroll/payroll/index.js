@@ -257,6 +257,7 @@ const buildMasterSalaryStructure = (source = {}, configInput = {}) => {
   const flexiInsuranceAmount = hasFlexiInsuranceDeduction ? 0 : insurance;
 
   const otherAllowances = source.salaryStructure?.otherAllowances || source.otherAllowances || (Array.isArray(source.customAllowances) ? source.customAllowances : []);
+  const bonusesList = Array.isArray(source.bonuses) ? source.bonuses : (Array.isArray(source.salaryStructure?.bonuses) ? source.salaryStructure.bonuses : []);
   const customAllowanceVal = (!Array.isArray(source.customAllowances) && !isNaN(Number(source.customAllowances))) ? Number(source.customAllowances) : 0;
   const customAllowInCTC = source.customAllowancesInCTC !== false;
 
@@ -268,18 +269,16 @@ const buildMasterSalaryStructure = (source = {}, configInput = {}) => {
   };
 
   const getAnnualItemVal = (item) => {
-    const amt = Number(item.amount) || 0;
-    const freq = String(item.frequency || 'semi_annually').toLowerCase();
-    if (freq === 'semi_annually' || freq === 'semi-annually') return amt * 2;
-    if (freq === 'quarterly') return amt * 4;
-    if (freq === 'monthly') return amt * 12;
-    return amt;
+    return Number(item.amount) || 0;
   };
 
   // Monthly allowances: regular monthly additions that affect monthly gross & net take-home
   const monthlyOtherAllowances = otherAllowances.filter(item => item && !isBonusOrNonMonthly(item));
   // Annual/Bonus allowances: added into Annual CTC, NOT into monthly gross or take-home
-  const annualBonusAllowances = otherAllowances.filter(item => item && isBonusOrNonMonthly(item));
+  const annualBonusAllowances = [
+    ...otherAllowances.filter(item => item && isBonusOrNonMonthly(item)),
+    ...bonusesList.filter(Boolean)
+  ];
 
   const otherAllowancesInCTC = monthlyOtherAllowances.filter(item => item && (item.addedInAnnualCTC !== false && item.inCTC !== false && item.includeInCTC !== false));
   const otherAllowancesInCTCSum = roundAmount(
@@ -778,7 +777,8 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
   };
 
   const customAllowancesRaw = employee.salaryStructure?.customAllowances || employee.customAllowances || employee.salaryStructure?.otherAllowances || employee.otherAllowances || [];
-  const customAllowances = customAllowancesRaw.filter(a => shouldIncludeCustomAllowanceInMonth(a, month));
+  const bonusesRaw = employee.salaryStructure?.bonuses || employee.bonuses || [];
+  const customAllowances = [...customAllowancesRaw, ...bonusesRaw].filter(a => shouldIncludeCustomAllowanceInMonth(a, month));
   const proratedCustomAllowances = customAllowances.map(a => ({
     name: a.name,
     amount: roundAmount((Number(a.amount) || 0) * prorationRatio)
@@ -968,6 +968,7 @@ const processCalculatedSalary = (calculatedSalary = {}, config = {}, annualCTC, 
     joiningBonus: parseFloat(calculatedSalary.joiningBonus) || 0,
     rateCard: Array.isArray(calculatedSalary.rateCard) ? calculatedSalary.rateCard : [],
     otherAllowances: Array.isArray(calculatedSalary.customAllowances) ? calculatedSalary.customAllowances : (Array.isArray(calculatedSalary.otherAllowances) ? calculatedSalary.otherAllowances : []),
+    bonuses: Array.isArray(calculatedSalary.bonuses) ? calculatedSalary.bonuses : [],
     otherDeductions: Array.isArray(calculatedSalary.customDeductions) ? calculatedSalary.customDeductions : (Array.isArray(calculatedSalary.otherDeductions) ? calculatedSalary.otherDeductions : []),
     deductions: {
       professionalTax: calculatedSalary.ptState === 'custom' ? (parseFloat(calculatedSalary.professionalTax) || 0) : 0,
@@ -988,6 +989,7 @@ const processCalculatedSalary = (calculatedSalary = {}, config = {}, annualCTC, 
   calculatedSalary.useSalaryComponents = source.useSalaryComponents;
   calculatedSalary.componentFrequencies = source.componentFrequencies;
   calculatedSalary.customAllowances = source.otherAllowances;
+  calculatedSalary.bonuses = source.bonuses;
   calculatedSalary.customDeductions = source.otherDeductions;
 
   if (config.salaryComponents) {

@@ -926,11 +926,62 @@ const getRevisions = async (req, res) => {
             return res.status(404).json({ message: 'Employee not found' });
         }
 
-        let revisions = await EmployeeRevision.find({
+        const isPaginated = req.query?.page !== undefined || req.query?.limit !== undefined;
+        const page = Math.max(Number.parseInt(req.query?.page, 10) || 1, 1);
+        const limit = Math.min(Math.max(Number.parseInt(req.query?.limit, 10) || 10, 1), 200);
+        const baseQuery = {
             companyId: req.companyId,
             employeeId: user._id
-        })
-            .sort({ effectiveDate: -1, createdAt: -1 })
+        };
+
+        if (isPaginated) {
+            let total = await EmployeeRevision.countDocuments(baseQuery);
+            if (total === 0) {
+                const profile = await EmployeeProfile.findOne({ user: user._id, companyId: req.companyId }).select('+compensation.ctc');
+                await generateBaselineRevision(user, profile, req.companyId, req.user._id);
+                total = 1;
+            }
+
+            const [revisions, scheduledCount, activeRevision] = await Promise.all([
+                EmployeeRevision.find(baseQuery)
+                    .sort({ effectiveDate: -1, createdAt: -1, appliedAt: -1 })
+                    .skip((page - 1) * limit)
+                    .limit(limit)
+                    .populate('createdBy', 'firstName lastName email profilePicture')
+                    .populate('approvedBy', 'firstName lastName email')
+                    .populate('cancelledBy', 'firstName lastName email'),
+                EmployeeRevision.countDocuments({ ...baseQuery, status: 'scheduled' }),
+                EmployeeRevision.findOne({ ...baseQuery, status: 'active' })
+                    .sort({ effectiveDate: -1, createdAt: -1, appliedAt: -1 })
+                    .populate('createdBy', 'firstName lastName email profilePicture')
+            ]);
+
+            // Hydrate missing previousDisplayValue using stored previousSnapshot if needed
+            for (const rev of revisions) {
+                if (Array.isArray(rev.changes) && !rev.isInitialBaseline && rev.metadata?.previousSnapshot) {
+                    for (const ch of rev.changes) {
+                        if ((!ch.previousDisplayValue || ch.previousDisplayValue === '—' || ch.previousDisplayValue === 'Not Set') && rev.metadata.previousSnapshot[ch.field] !== undefined) {
+                            ch.previousValue = rev.metadata.previousSnapshot[ch.field];
+                            ch.previousDisplayValue = await resolveDisplayValue(ch.field, rev.metadata.previousSnapshot[ch.field], req.companyId);
+                        }
+                    }
+                }
+            }
+
+            return res.json({
+                count: total,
+                total,
+                page,
+                limit,
+                totalPages: Math.max(1, Math.ceil(total / limit)),
+                scheduledCount,
+                activeRevision,
+                revisions
+            });
+        }
+
+        let revisions = await EmployeeRevision.find(baseQuery)
+            .sort({ effectiveDate: -1, createdAt: -1, appliedAt: -1 })
             .populate('createdBy', 'firstName lastName email profilePicture')
             .populate('approvedBy', 'firstName lastName email')
             .populate('cancelledBy', 'firstName lastName email');
@@ -951,7 +1002,11 @@ const getRevisions = async (req, res) => {
         const currentState = extractEmployeeState(user, profile);
 
         // Sort chronologically ascending to trace timeline (Oldest -> Newest)
-        const chronologicalRevisions = [...revisions].sort((a, b) => new Date(a.effectiveDate) - new Date(b.effectiveDate));
+        const chronologicalRevisions = [...revisions].sort((a, b) => {
+            const effDiff = new Date(a.effectiveDate || 0) - new Date(b.effectiveDate || 0);
+            if (effDiff !== 0) return effDiff;
+            return new Date(a.createdAt || a.appliedAt || 0) - new Date(b.createdAt || b.appliedAt || 0);
+        });
 
         let runningState = { ...currentState };
 

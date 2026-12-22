@@ -192,6 +192,7 @@ const getSalaryBreakups = async (employee) => {
                     displayPreferences: prefs,
                     rawSalary: rawSal,
                     customAllowances: rawSal.customAllowances || rawSal.otherAllowances || [],
+                    bonuses: rawSal.bonuses || [],
                     basic: isNonStructuredSal 
                         ? (parseFloat(String(rawSal.flatSalary || rawSal.basic || monthlyCTC).replace(/[^0-9.]/g, '')) || monthlyCTC) 
                         : (parseFloat(String(rawSal.basic !== undefined ? rawSal.basic : (master?.basicMaster || 0)).replace(/[^0-9.]/g, '')) || 0),
@@ -265,6 +266,7 @@ const getSalaryBreakups = async (employee) => {
         const fallbackData = {
             rawSalary: rawSalFallback,
             customAllowances: rawSalFallback.customAllowances || rawSalFallback.otherAllowances || [],
+            bonuses: rawSalFallback.bonuses || [],
             basic,
             hra,
             flexi: special,

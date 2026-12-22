@@ -443,48 +443,88 @@ const buildSalaryTableXml = (arg1 = [], arg2 = [], arg3 = [], arg4 = {}, arg5 = 
         }
     }
 
-    // Resolve Custom Allowances (Bonus vs other custom allowances)
+    // Resolve Custom Allowances & Dedicated Bonuses
     const customAllowancesList = Array.isArray(rawSalary.customAllowances)
         ? rawSalary.customAllowances
         : (Array.isArray(rawSalary.otherAllowances)
             ? rawSalary.otherAllowances
             : (Array.isArray(customData.customAllowances) ? customData.customAllowances : []));
 
+    const bonusesList = Array.isArray(rawSalary.bonuses)
+        ? rawSalary.bonuses
+        : (Array.isArray(customData.bonuses) ? customData.bonuses : []);
+
+    const getPayoutScheduleNote = (freq) => {
+        switch (String(freq || 'monthly').toLowerCase()) {
+            case 'monthly': return 'will be paid monthly';
+            case 'quarterly': return 'will be paid in four equal tranche of three months';
+            case 'semi_annually':
+            case 'semi-annually': return 'will be paid in two equal tranche of six months';
+            case 'annually': return 'will be paid annually';
+            case 'one_time': return 'will be paid one-time';
+            default: return 'will be paid monthly';
+        }
+    };
+
+    const getAnnualAndLabel = (item, defaultFreq = 'monthly') => {
+        const amt = parseNum(item.amount);
+        const freq = String(item.frequency || defaultFreq).toLowerCase();
+        const scheduleNote = getPayoutScheduleNote(freq);
+        if (freq === 'quarterly') return { amt, annual: amt, label: scheduleNote, freq };
+        if (freq === 'semi_annually' || freq === 'semi-annually') return { amt, annual: amt, label: scheduleNote, freq };
+        if (freq === 'annually') return { amt, annual: amt, label: scheduleNote, freq };
+        if (freq === 'one_time') return { amt, annual: amt, label: scheduleNote, freq };
+        return { amt, annual: amt, label: scheduleNote, freq: 'monthly' };
+    };
+
     let bonusFromCustom = 0;
+    const bonusDetailRows = [];
     const additionalCustomRows = [];
+    const periodicCustomRows = [];
+
+    bonusesList.forEach(item => {
+        if (!item) return;
+        const { amt, annual, label } = getAnnualAndLabel(item, 'annually');
+        if (amt <= 0) return;
+        const inCTC = item.addedInAnnualCTC !== false && item.inCTC !== false && item.includeInCTC !== false;
+        const baseName = String(item.name || '').trim() || 'Bonus';
+        bonusFromCustom += annual;
+        bonusDetailRows.push({
+            name: inCTC ? `${baseName} (${label})` : `${baseName} (${label} · Outside CTC)`,
+            annual,
+            inCTC
+        });
+    });
 
     customAllowancesList.forEach(item => {
         if (!item) return;
         const name = String(item.name || '').trim();
-        const amt = parseNum(item.amount);
+        const { amt, annual, label, freq } = getAnnualAndLabel(item, 'monthly');
         if (amt <= 0) return;
 
         if (/basic|hra|flexi|special allowance|petrol|broadband|lta|leave travel|insurance|mediclaim/i.test(name)) {
             return;
         }
 
-        if (/bonus/i.test(name)) {
-            const freq = String(item.frequency || 'semi_annually').toLowerCase();
-            if (freq === 'semi_annually' || freq === 'semi-annually') {
-                bonusFromCustom += amt * 2;
-            } else if (freq === 'monthly') {
-                bonusFromCustom += amt * 12;
-            } else if (freq === 'quarterly') {
-                bonusFromCustom += amt * 4;
-            } else {
-                bonusFromCustom += amt;
-            }
-        } else {
-            const freq = String(item.frequency || 'monthly').toLowerCase();
-            let monthlyAmt = amt;
-            if (freq === 'quarterly') monthlyAmt = Math.round(amt / 3);
-            else if (freq === 'semi_annually' || freq === 'semi-annually') monthlyAmt = Math.round(amt / 6);
-            else if (freq === 'annually' || freq === 'one_time') monthlyAmt = Math.round(amt / 12);
+        const inCTC = item.addedInAnnualCTC !== false && item.inCTC !== false && item.includeInCTC !== false;
 
-            const inCTC = item.addedInAnnualCTC !== false && item.inCTC !== false && item.includeInCTC !== false;
+        if (/bonus/i.test(name)) {
+            bonusFromCustom += annual;
+            bonusDetailRows.push({
+                name: inCTC ? `${name} (${label})` : `${name} (${label} · Outside CTC)`,
+                annual,
+                inCTC
+            });
+        } else if (freq === 'monthly') {
             additionalCustomRows.push({
-                name: inCTC ? name : `${name} (Outside CTC)`,
-                monthly: monthlyAmt,
+                name: inCTC ? `${name} (${label})` : `${name} (${label} · Outside CTC)`,
+                monthly: amt,
+                inCTC
+            });
+        } else {
+            periodicCustomRows.push({
+                name: inCTC ? `${name || 'Custom Allowance'} (${label})` : `${name || 'Custom Allowance'} (${label} · Outside CTC)`,
+                annual,
                 inCTC
             });
         }
@@ -501,7 +541,8 @@ const buildSalaryTableXml = (arg1 = [], arg2 = [], arg3 = [], arg4 = {}, arg5 = 
     );
 
     const bonus = bonusFromCustom > 0 ? bonusFromCustom : directBonus;
-    const potentialPackage = annualCTC + bonus;
+    const periodicCustomTotal = periodicCustomRows.reduce((sum, r) => sum + r.annual, 0);
+    const potentialPackage = annualCTC + bonus + periodicCustomTotal;
 
     // Employer PF: STRICT adherence to salary structure (never fabricate if 0 or disabled)
     let pfEmployer = parseNum(customData.pfEmployer !== undefined ? customData.pfEmployer : rawSalary.pfEmployer);
@@ -691,13 +732,34 @@ const buildSalaryTableXml = (arg1 = [], arg2 = [], arg3 = [], arg4 = {}, arg5 = 
         ]));
     }
 
-    // Bonus & Potential Package: ONLY included if bonus > 0
-    if (bonus > 0) {
+    // Periodic Custom Allowances (Quarterly / Semi-Annually / Annually / One-Time)
+    periodicCustomRows.forEach(r => {
+        if (r.annual > 0) {
+            rows.push(makeRow([
+                makeCell({ text: r.name, align: 'left', width: col1Width }),
+                makeCell({ text: formatCellVal(r.annual), align: 'right', width: col2Width })
+            ]));
+        }
+    });
+
+    // Bonus & Potential Package
+    if (bonusDetailRows.length > 0) {
+        bonusDetailRows.forEach(r => {
+            if (r.annual > 0) {
+                rows.push(makeRow([
+                    makeCell({ text: r.name, align: 'left', width: col1Width }),
+                    makeCell({ text: formatCellVal(r.annual), align: 'right', width: col2Width })
+                ]));
+            }
+        });
+    } else if (bonus > 0) {
         rows.push(makeRow([
             makeCell({ text: 'Bonus***( will be paid in two equal tranche of six months)', align: 'left', width: col1Width }),
             makeCell({ text: formatCellVal(bonus), align: 'right', width: col2Width })
         ]));
+    }
 
+    if (bonus > 0 || periodicCustomRows.length > 0) {
         rows.push(makeRow([
             makeCell({ text: 'Potential Package', align: 'left', isBold: true, width: col1Width }),
             makeCell({ text: formatCellVal(potentialPackage), align: 'right', isBold: true, width: col2Width })
