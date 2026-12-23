@@ -75,6 +75,14 @@ const resolveProfileStorageCategory = (category = '') => (
     DOSSIER_CATEGORY_STORAGE_MAP[String(category || '').trim()] || String(category || '').trim()
 );
 
+const isRevisedLetterDoc = (doc = {}) => {
+    const title = String(doc?.title || '').toLowerCase();
+    const fileName = String(doc?.fileName || '').toLowerCase();
+    return title.includes('revised offer letter')
+        || title.includes('revision offer letter')
+        || fileName.includes('revised_offer_letter');
+};
+
 const resolveRecipientEmail = (user, profile) => (
     String(
         profile?.contact?.workEmail
@@ -291,6 +299,7 @@ exports.getRecipientDocuments = async (req, res) => {
 
         const documentsByUser = {};
         const categoriesSet = new Set();
+        let hasRevisedOfferLetter = false;
 
         profiles.forEach((p) => {
             const uid = String(p.user);
@@ -299,6 +308,9 @@ exports.getRecipientDocuments = async (req, res) => {
                 .map((d) => {
                     const cat = d.category || 'Other';
                     categoriesSet.add(cat);
+                    if (isRevisedLetterDoc(d)) {
+                        hasRevisedOfferLetter = true;
+                    }
                     return {
                         _id: String(d._id),
                         title: d.title || d.fileName || 'Document',
@@ -312,9 +324,14 @@ exports.getRecipientDocuments = async (req, res) => {
             documentsByUser[uid] = activeDocs;
         });
 
+        const availableCategories = Array.from(categoriesSet);
+        if (hasRevisedOfferLetter && !availableCategories.includes('Revised Offer Letter')) {
+            availableCategories.unshift('Revised Offer Letter');
+        }
+
         return res.json({
             documentsByUser,
-            availableCategories: Array.from(categoriesSet)
+            availableCategories
         });
     } catch (error) {
         console.error('getRecipientDocuments error:', error);
@@ -468,6 +485,16 @@ exports.sendHREmail = async (req, res) => {
         const dossierBufferCache = new Map();
         const fetchDossierBuffer = async (url) => {
             if (dossierBufferCache.has(url)) return dossierBufferCache.get(url);
+            if (url.startsWith('data:')) {
+                const match = url.match(/^data:([^;]+);base64,(.+)$/);
+                if (!match) throw new Error('Invalid data URI attachment');
+                const payload = {
+                    content: Buffer.from(match[2], 'base64'),
+                    contentType: match[1] || 'application/octet-stream'
+                };
+                dossierBufferCache.set(url, payload);
+                return payload;
+            }
             const resp = await axios.get(url, { responseType: 'arraybuffer', timeout: 20000 });
             const payload = {
                 content: Buffer.from(resp.data),
@@ -544,10 +571,23 @@ exports.sendHREmail = async (req, res) => {
 
                 // 2. Only if no individual documents were selected for this recipient AND commonDossierCategory was specified:
                 if (commonDossierCategory && userDossierItems.length === 0) {
-                    const matches = genuineUserDocs.filter((d) =>
-                        String(d.category || '').toLowerCase() === commonDossierCategory.toLowerCase() ||
-                        String(d.title || '').toLowerCase().includes(commonDossierCategory.toLowerCase())
-                    );
+                    const catLower = commonDossierCategory.toLowerCase();
+                    let matches = [];
+                    if (catLower === 'revised offer letter') {
+                        const customFileLetters = genuineUserDocs.filter((d) =>
+                            String(d.category || '').toLowerCase() === 'other' && isRevisedLetterDoc(d)
+                        );
+                        matches = customFileLetters.length > 0
+                            ? customFileLetters
+                            : genuineUserDocs.filter((d) => isRevisedLetterDoc(d));
+                    } else if (catLower === 'custom files') {
+                        matches = genuineUserDocs.filter((d) => String(d.category || '').toLowerCase() === 'other');
+                    } else {
+                        matches = genuineUserDocs.filter((d) =>
+                            String(d.category || '').toLowerCase() === catLower ||
+                            String(d.title || '').toLowerCase().includes(catLower)
+                        );
+                    }
 
                     if (matches.length > 0) {
                         // Pick strictly the single latest document for this recipient (never multiple historical revisions)
@@ -571,14 +611,15 @@ exports.sendHREmail = async (req, res) => {
 
                 const userDossierAttachments = [];
                 for (const item of userDossierItems) {
-                    if (item.url && item.url.startsWith('http')) {
+                    if (item.url && (item.url.startsWith('http') || item.url.startsWith('data:'))) {
                         try {
                             const bufPayload = await fetchDossierBuffer(item.url);
+                            const safeHttpUrl = item.url.startsWith('http') ? item.url : '';
                             userDossierAttachments.push({
                                 filename: sanitizeFileName(item.fileName || item.title, 'document.pdf'),
                                 content: bufPayload.content,
                                 contentType: bufPayload.contentType,
-                                cloudinaryUrl: item.url,
+                                cloudinaryUrl: safeHttpUrl,
                                 dossierDocId: item._id || null
                             });
                         } catch (fetchErr) {

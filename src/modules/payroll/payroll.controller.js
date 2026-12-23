@@ -76,6 +76,239 @@ const extractAnnualBenefits = (rawBreakup = {}) => {
   return [...periodicAllowances, ...bonusBenefits];
 };
 
+const formatComponentLabel = (key, salaryComponents = []) => {
+  const compDef = (salaryComponents || []).find((c) => c.id === key);
+  if (compDef?.name) return compDef.name;
+  return String(key || '')
+    .replace(/_/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+};
+
+const isLtaComponentDef = (c) =>
+  c?.id === 'lta' ||
+  (c?.id && String(c.id).toLowerCase() === 'lta') ||
+  (c?.name && String(c.name).toLowerCase() === 'lta') ||
+  (c?.name && String(c.name).toLowerCase().includes('leave travel'));
+
+const isInsuranceComponentDef = (c) =>
+  c?.id === 'medical_insurance' ||
+  c?.id === 'insurance' ||
+  c?.id === 'insuranceAmount' ||
+  (c?.name && String(c.name).toLowerCase().includes('insurance'));
+
+const buildPayslipLineItems = ({
+  config = {},
+  compensationType = 'monthly_salary',
+  hoursWorked = 0,
+  hourlyRate = 0,
+  paidDays = 0,
+  earnings = {},
+  deductions = {},
+  employerContributions = {},
+  variablePay = {},
+  totalReimbursementApproved = 0
+}) => {
+  const salaryComponents = Array.isArray(config?.salaryComponents) ? config.salaryComponents : [];
+  const earningsLineItems = [];
+  const flexiBenefitsLineItems = [];
+  const deductionsLineItems = [];
+  const employerContributionsLineItems = [];
+
+  if (compensationType === 'hourly') {
+    const total = earnings.totalEarnings || (hoursWorked * hourlyRate);
+    earningsLineItems.push({
+      id: 'hourly',
+      name: 'Hourly Contract Wages',
+      rate: total,
+      monthly: total,
+      arrear: `${hoursWorked} hrs × ₹${hourlyRate}/hr`,
+      amount: total
+    });
+  } else if (compensationType === 'daily_wage') {
+    earningsLineItems.push({
+      id: 'daily',
+      name: 'Daily Wage Earnings',
+      rate: earnings.totalEarnings,
+      monthly: earnings.totalEarnings,
+      arrear: `${paidDays} days`,
+      amount: earnings.totalEarnings
+    });
+  } else {
+    const pushEarning = (id, name, amt) => {
+      const val = Number(amt) || 0;
+      if (val > 0 && !earningsLineItems.some((e) => e.id === id)) {
+        earningsLineItems.push({ id, name, rate: val, monthly: val, arrear: '-', amount: val });
+      }
+    };
+
+    const earningDefaultLabels = {
+      basic: 'Basic Salary',
+      hra: 'House Rent Allowance (HRA)',
+      special: 'Special Allowance',
+      flexi: 'Flexi Allowance',
+      broadband: 'Broadband Allowance',
+      petrol: 'Petrol / Fuel Allowance',
+      lta: 'Leave Travel Allowance (LTA)',
+      conveyance: 'Conveyance Allowance',
+      medical: 'Medical Allowance'
+    };
+
+    salaryComponents
+      .filter((c) => c.type === 'earning' || !c.type)
+      .forEach((c) => {
+        let amt = earnings.earningsMap?.[c.id];
+        if (amt === undefined) {
+          if (c.id === 'flexi') amt = earnings.flexiAmount ?? earnings.flexi;
+          else if (c.id === 'special') amt = earnings.specialAllowance ?? earnings.special;
+          else if (c.id === 'medical') amt = earnings.medicalAllowance ?? earnings.medical;
+          else amt = earnings[c.id];
+        }
+        pushEarning(c.id, c.name || earningDefaultLabels[c.id] || formatComponentLabel(c.id, salaryComponents), amt);
+      });
+
+    pushEarning('basic', 'Basic Salary', earnings.basic);
+    pushEarning('hra', 'House Rent Allowance (HRA)', earnings.hra);
+    pushEarning('special', 'Special Allowance', earnings.specialAllowance);
+    pushEarning('flexi', 'Flexi Allowance', earnings.flexiAmount ?? earnings.flexi);
+    pushEarning('broadband', 'Broadband Allowance', earnings.broadband);
+    pushEarning('petrol', 'Petrol / Fuel Allowance', earnings.petrol);
+    const ltaComp = salaryComponents.find(isLtaComponentDef);
+    if (!ltaComp || ltaComp.type !== 'deduction') {
+      pushEarning('lta', ltaComp?.name || 'Leave Travel Allowance (LTA)', earnings.lta);
+    }
+    pushEarning('conveyance', 'Conveyance Allowance', earnings.conveyance);
+    pushEarning('medical', 'Medical Allowance', earnings.medicalAllowance);
+    pushEarning('overtime', 'Overtime Pay', earnings.overtime);
+
+    if (earnings.earningsMap && typeof earnings.earningsMap === 'object') {
+      const aliasMap = new Set(['specialAllowance', 'flexiAmount', 'medicalAllowance', 'overtime']);
+      Object.entries(earnings.earningsMap).forEach(([key, val]) => {
+        if (!aliasMap.has(key)) {
+          pushEarning(key, formatComponentLabel(key, salaryComponents), val);
+        }
+      });
+    }
+  }
+
+  if (Array.isArray(earnings.customAllowances)) {
+    earnings.customAllowances.forEach((ca, idx) => {
+      const amt = Number(ca?.amount) || 0;
+      if (amt > 0) {
+        earningsLineItems.push({ id: `custom-allowance-${idx}`, name: ca.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
+      }
+    });
+  }
+  if (Array.isArray(earnings.otherEarnings)) {
+    earnings.otherEarnings.forEach((oe, idx) => {
+      const amt = Number(oe?.amount) || 0;
+      if (amt > 0) {
+        earningsLineItems.push({ id: `other-earning-${idx}`, name: oe.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
+      }
+    });
+  }
+  if (variablePay.joiningBonus > 0) {
+    earningsLineItems.push({ id: 'joiningBonus', name: 'Joining Bonus', rate: variablePay.joiningBonus, monthly: variablePay.joiningBonus, arrear: 'Bonus', amount: variablePay.joiningBonus });
+  }
+  if (variablePay.incentive > 0) {
+    earningsLineItems.push({ id: 'incentive', name: 'Performance Incentive', rate: variablePay.incentive, monthly: variablePay.incentive, arrear: 'Incentive', amount: variablePay.incentive });
+  }
+  if (variablePay.specialBonus > 0) {
+    earningsLineItems.push({ id: 'specialBonus', name: 'Special Bonus', rate: variablePay.specialBonus, monthly: variablePay.specialBonus, arrear: 'Bonus', amount: variablePay.specialBonus });
+  }
+  if (variablePay.otherAllowanceArrear > 0) {
+    earningsLineItems.push({ id: 'arrear', name: 'Salary Arrears', rate: variablePay.otherAllowanceArrear, monthly: variablePay.otherAllowanceArrear, arrear: 'Arrear', amount: variablePay.otherAllowanceArrear });
+  }
+  if (totalReimbursementApproved > 0) {
+    earningsLineItems.push({
+      id: 'reimbursements',
+      name: 'Approved Expense Claims',
+      rate: totalReimbursementApproved,
+      monthly: totalReimbursementApproved,
+      arrear: 'Claim',
+      amount: totalReimbursementApproved
+    });
+  }
+
+  if (deductions.pfEmployee > 0) deductionsLineItems.push({ id: 'pfEmployee', name: 'PF - Employees (EPF 12%)', amount: deductions.pfEmployee });
+  if (deductions.esiEmployee > 0) deductionsLineItems.push({ id: 'esiEmployee', name: 'ESIC Deduction', amount: deductions.esiEmployee });
+  if (deductions.professionalTax > 0) deductionsLineItems.push({ id: 'pt', name: 'Prof Tax Deduction (PT)', amount: deductions.professionalTax });
+  if (deductions.tds > 0) deductionsLineItems.push({ id: 'tds', name: 'Income Tax (TDS)', amount: deductions.tds });
+  if (deductions.lwfEmployee > 0) deductionsLineItems.push({ id: 'lwf', name: 'LWF Deduction', amount: deductions.lwfEmployee });
+  if (deductions.loanDeduction > 0) deductionsLineItems.push({ id: 'loan', name: 'Loan / Advance Recovery', amount: deductions.loanDeduction });
+  if (deductions.advanceDeduction > 0) deductionsLineItems.push({ id: 'advance', name: 'Advance Deduction', amount: deductions.advanceDeduction });
+
+  const standardDedKeys = new Set(['pf', 'pfEmployee', 'esi', 'esiEmployee', 'pt', 'professionalTax', 'tds', 'lwf', 'lwfEmployee', 'loan', 'loanDeduction', 'advance', 'advanceDeduction']);
+
+  salaryComponents
+    .filter((c) => c.type === 'deduction')
+    .forEach((c) => {
+      let amt = Number(deductions.deductionsMap?.[c.id] ?? deductions[c.id]) || 0;
+      if (amt <= 0 && isLtaComponentDef(c)) {
+        amt = Number(deductions.deductionsMap?.lta ?? deductions.lta ?? earnings.lta) || 0;
+      }
+      if (amt <= 0 && isInsuranceComponentDef(c)) {
+        amt = Number(employerContributions.insuranceEmployer) || 0;
+      }
+      if (amt <= 0) return;
+      const isFlexiBenefit = Boolean(c.deductFromFlexi === true || c.includeInCTC === true);
+      if (isFlexiBenefit) {
+        if (!flexiBenefitsLineItems.some((f) => f.id === c.id)) {
+          flexiBenefitsLineItems.push({ id: c.id, name: c.name || formatComponentLabel(c.id, salaryComponents), amount: amt });
+        }
+      } else if (!standardDedKeys.has(c.id) && !deductionsLineItems.some((d) => d.id === c.id)) {
+        deductionsLineItems.push({ id: c.id, name: c.name || formatComponentLabel(c.id, salaryComponents), amount: amt });
+      }
+    });
+
+  if (deductions.deductionsMap && typeof deductions.deductionsMap === 'object') {
+    Object.entries(deductions.deductionsMap).forEach(([key, val]) => {
+      const amt = Number(val) || 0;
+      if (amt <= 0 || standardDedKeys.has(key)) return;
+      const compDef = salaryComponents.find((c) => c.id === key);
+      const isFlexiBenefit = Boolean(compDef && (compDef.deductFromFlexi === true || compDef.includeInCTC === true));
+      if (isFlexiBenefit) {
+        if (!flexiBenefitsLineItems.some((f) => f.id === key)) {
+          flexiBenefitsLineItems.push({ id: key, name: compDef?.name || formatComponentLabel(key, salaryComponents), amount: amt });
+        }
+      } else if (!deductionsLineItems.some((d) => d.id === key)) {
+        deductionsLineItems.push({ id: key, name: formatComponentLabel(key, salaryComponents), amount: amt });
+      }
+    });
+  }
+
+  if (Number(employerContributions.insuranceEmployer) > 0 && !flexiBenefitsLineItems.some((f) => isInsuranceComponentDef(f))) {
+    flexiBenefitsLineItems.push({ id: 'insurance', name: 'Insurance', amount: Number(employerContributions.insuranceEmployer) });
+  }
+
+  if (Array.isArray(deductions.otherDeductions)) {
+    deductions.otherDeductions.forEach((od, idx) => {
+      const amt = Number(od?.amount) || 0;
+      if (amt > 0) {
+        deductionsLineItems.push({ id: `other-deduction-${idx}`, name: od.name || 'Custom Deduction', amount: amt });
+      }
+    });
+  }
+
+  if (employerContributions.pfEmployer > 0) {
+    employerContributionsLineItems.push({ id: 'pfEmployer', name: 'Provident Fund (Employer PF)', amount: employerContributions.pfEmployer, details: 'Employer PF Contribution (EPF + EPS)' });
+  }
+  if (employerContributions.esiEmployer > 0) {
+    employerContributionsLineItems.push({ id: 'esiEmployer', name: 'ESI (Employer Share)', amount: employerContributions.esiEmployer, details: 'Employee State Insurance (3.25%)' });
+  }
+  if (employerContributions.gratuity > 0) {
+    employerContributionsLineItems.push({ id: 'gratuity', name: 'Gratuity Provision', amount: employerContributions.gratuity, details: 'Retirement Gratuity (4.81%)' });
+  }
+  if (employerContributions.lwfEmployer > 0) {
+    employerContributionsLineItems.push({ id: 'lwfEmployer', name: 'Labour Welfare Fund (Employer)', amount: employerContributions.lwfEmployer, details: 'LWF Contribution' });
+  }
+  if (employerContributions.nps > 0) {
+    employerContributionsLineItems.push({ id: 'nps', name: 'Employer NPS', amount: employerContributions.nps, details: 'National Pension Scheme' });
+  }
+
+  return { earningsLineItems, flexiBenefitsLineItems, deductionsLineItems, employerContributionsLineItems };
+};
+
 exports.getConfig = async (req, res) => {
   try {
     const companyId = getCompanyId(req);
@@ -664,6 +897,7 @@ exports.getActivePayrollEmployees = async (req, res) => {
         ptEnabled: comp.salaryBreakup?.ptEnabled ?? rawBreakup.ptEnabled ?? true,
         lwfEnabled: comp.salaryBreakup?.lwfEnabled ?? rawBreakup.lwfEnabled ?? true,
         gratuityEnabled: comp.salaryBreakup?.gratuityEnabled ?? rawBreakup.gratuityEnabled ?? true,
+        ltaEnabled: comp.salaryBreakup?.ltaEnabled ?? rawBreakup.ltaEnabled ?? true,
         basicPercent: comp.salaryBreakup?.basicPercent || rawBreakup.basicPercent || config.basicPercent || 0.5,
         hraPercent: comp.salaryBreakup?.hraPercent || rawBreakup.hraPercent || config.hraPercent || 0.5,
         reimbursements: empReimbs,
@@ -685,6 +919,7 @@ exports.getActivePayrollEmployees = async (req, res) => {
           lta: existing.earnings?.lta || 0,
           conveyance: existing.earnings?.conveyance || 0,
           medicalAllowance: existing.earnings?.medicalAllowance || 0,
+          earningsMap: existing.earnings?.earningsMap || {},
           totalEarnings: existing.earnings?.totalEarnings || 0,
           grossSalary: existing.earnings?.totalEarnings || 0,
           pfEmployee: existing.deductions?.pfEmployee || 0,
@@ -694,6 +929,8 @@ exports.getActivePayrollEmployees = async (req, res) => {
           lwfEmployee: existing.deductions?.lwfEmployee || 0,
           loanDeduction: existing.deductions?.loanDeduction || 0,
           advanceDeduction: existing.deductions?.advanceDeduction || 0,
+          deductionsMap: existing.deductions?.deductionsMap || {},
+          masterDeductions: existing.deductions?.deductionsMap || {},
           totalDeductions: existing.deductions?.totalDeductions || 0,
           pfEmployer: existing.employerContributions?.pfEmployer || 0,
           esiEmployer: existing.employerContributions?.esiEmployer || 0,
@@ -807,6 +1044,7 @@ exports.getActivePayrollEmployees = async (req, res) => {
           hra: snapshot.master?.hraMaster,
           specialAllowance: snapshot.master?.specialAllowance
         },
+        masterDeductions: snapshot.masterDeductions || snapshot.master?.deductionsMap || {},
         deductions: {
           pfEmployee: snapshot.pfEmployee || 0,
           esiEmployee: snapshot.esiEmployee || 0,
@@ -1038,7 +1276,7 @@ exports.processPayroll = async (req, res) => {
           flexiAmount: snapshot.flexi || 0,
           broadband: snapshot.broadband || 0,
           petrol: snapshot.petrol || 0,
-          lta: snapshot.lta || 0,
+          lta: snapshot.earnings?.lta ?? (snapshot.lta || 0),
           specialAllowance: snapshot.specialAllowance || 0,
           overtime,
           conveyance: snapshot.conveyance || 0,
@@ -1229,42 +1467,43 @@ exports.previewPayroll = async (req, res) => {
     };
     const annualBenefits = extractAnnualBenefits(rawBreakup);
 
-    const previewEarningsLineItems = [];
-    if (snapshot.basic > 0) previewEarningsLineItems.push({ id: 'basic', name: 'Basic Salary', rate: snapshot.basic, monthly: snapshot.basic, arrear: '-', amount: snapshot.basic });
-    if (snapshot.hra > 0) previewEarningsLineItems.push({ id: 'hra', name: 'House Rent Allowance (HRA)', rate: snapshot.hra, monthly: snapshot.hra, arrear: '-', amount: snapshot.hra });
-    if (snapshot.specialAllowance > 0) previewEarningsLineItems.push({ id: 'special', name: 'Special Allowance', rate: snapshot.specialAllowance, monthly: snapshot.specialAllowance, arrear: '-', amount: snapshot.specialAllowance });
-    if (snapshot.flexi > 0) previewEarningsLineItems.push({ id: 'flexi', name: 'Flexi Allowance', rate: snapshot.flexi, monthly: snapshot.flexi, arrear: '-', amount: snapshot.flexi });
-    if (snapshot.broadband > 0) previewEarningsLineItems.push({ id: 'broadband', name: 'Broadband Allowance', rate: snapshot.broadband, monthly: snapshot.broadband, arrear: '-', amount: snapshot.broadband });
-    if (snapshot.petrol > 0) previewEarningsLineItems.push({ id: 'petrol', name: 'Petrol / Fuel Allowance', rate: snapshot.petrol, monthly: snapshot.petrol, arrear: '-', amount: snapshot.petrol });
-    if (snapshot.lta > 0) previewEarningsLineItems.push({ id: 'lta', name: 'Leave Travel Allowance (LTA)', rate: snapshot.lta, monthly: snapshot.lta, arrear: '-', amount: snapshot.lta });
-    if (snapshot.conveyance > 0) previewEarningsLineItems.push({ id: 'conveyance', name: 'Conveyance Allowance', rate: snapshot.conveyance, monthly: snapshot.conveyance, arrear: '-', amount: snapshot.conveyance });
-    if (snapshot.medicalAllowance > 0) previewEarningsLineItems.push({ id: 'medical', name: 'Medical Allowance', rate: snapshot.medicalAllowance, monthly: snapshot.medicalAllowance, arrear: '-', amount: snapshot.medicalAllowance });
-    if (Array.isArray(snapshot.customAllowances)) {
-      snapshot.customAllowances.forEach((ca, idx) => {
-        const amt = Number(ca?.amount) || 0;
-        if (amt > 0) {
-          previewEarningsLineItems.push({ id: `custom-allowance-${idx}`, name: ca.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
-        }
-      });
-    }
-    if (Array.isArray(snapshot.otherEarnings)) {
-      snapshot.otherEarnings.forEach((oe, idx) => {
-        const amt = Number(oe?.amount) || 0;
-        if (amt > 0) {
-          previewEarningsLineItems.push({ id: `other-earning-${idx}`, name: oe.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
-        }
-      });
-    }
-
-    return res.json({
-      ...snapshot,
+    const {
       earningsLineItems: previewEarningsLineItems,
+      flexiBenefitsLineItems: previewFlexiBenefitsLineItems,
+      deductionsLineItems: previewDeductionsLineItems,
+      employerContributionsLineItems: previewEmployerContributionsLineItems
+    } = buildPayslipLineItems({
+      config,
+      compensationType: source.compensationType,
+      hoursWorked: attendance.hoursWorked || 0,
+      hourlyRate: source.hourlyRate || 0,
+      paidDays: snapshot.paidDays || 0,
+      earnings: snapshot.earnings || snapshot,
+      deductions: snapshot.deductions || snapshot,
+      employerContributions
+    });
+
+    const previewExtras = {
+      earningsLineItems: previewEarningsLineItems,
+      flexiBenefitsLineItems: previewFlexiBenefitsLineItems,
+      deductionsLineItems: previewDeductionsLineItems,
+      employerContributionsLineItems: previewEmployerContributionsLineItems,
       employerContributions,
       annualBenefits,
       monthlyCTC,
+      salaryComponents: config.salaryComponents || [],
+      isPfEnabled: snapshot.master?.pfEnabled ?? source.pfEnabled,
+      isEsiEnabled: snapshot.master?.esiEnabled ?? source.esiEnabled,
+      isPtEnabled: snapshot.master?.ptEnabled ?? source.ptEnabled,
+      isTdsEnabled: snapshot.master?.tdsEnabled ?? source.tdsEnabled
+    };
+
+    return res.json({
+      ...snapshot,
+      ...previewExtras,
       success: true,
-      snapshot: { ...snapshot, earningsLineItems: previewEarningsLineItems, employerContributions, annualBenefits, monthlyCTC },
-      calculation: { ...snapshot, earningsLineItems: previewEarningsLineItems, employerContributions, annualBenefits, monthlyCTC },
+      snapshot: { ...snapshot, ...previewExtras },
+      calculation: { ...snapshot, ...previewExtras },
       master: source
     });
   } catch (error) {
@@ -1887,204 +2126,28 @@ exports.generatePayslip = async (req, res) => {
       : [rawAddress?.line1, rawAddress?.city, rawAddress?.state, rawAddress?.zip].filter(Boolean).join(', ');
     const companyLogo = company?.settings?.logo || '';
 
-    // 1. Build Itemized Earnings Lines
     const earnings = payroll.earnings || {};
-    const earningsLineItems = [];
-
-    if (payroll.compensationType === 'hourly') {
-      const hours = payroll.hoursWorked || 0;
-      const rate = payroll.hourlyRate || 0;
-      const total = earnings.totalEarnings || (hours * rate);
-      earningsLineItems.push({
-        id: 'hourly',
-        name: 'Hourly Contract Wages',
-        rate: total,
-        monthly: total,
-        arrear: `${hours} hrs × ₹${rate}/hr`,
-        amount: total
-      });
-    } else if (payroll.compensationType === 'daily_wage') {
-      const days = payroll.paidDays || 0;
-      earningsLineItems.push({
-        id: 'daily',
-        name: 'Daily Wage Earnings',
-        rate: earnings.totalEarnings,
-        monthly: earnings.totalEarnings,
-        arrear: `${days} days`,
-        amount: earnings.totalEarnings
-      });
-    } else {
-      if (earnings.basic > 0) {
-        earningsLineItems.push({ id: 'basic', name: 'Basic Salary', rate: earnings.basic, monthly: earnings.basic, arrear: '-', amount: earnings.basic });
-      }
-      if (earnings.hra > 0) {
-        earningsLineItems.push({ id: 'hra', name: 'House Rent Allowance (HRA)', rate: earnings.hra, monthly: earnings.hra, arrear: '-', amount: earnings.hra });
-      }
-      if (earnings.specialAllowance > 0) {
-        earningsLineItems.push({ id: 'special', name: 'Special Allowance', rate: earnings.specialAllowance, monthly: earnings.specialAllowance, arrear: '-', amount: earnings.specialAllowance });
-      }
-      if (earnings.flexiAmount > 0) {
-        earningsLineItems.push({ id: 'flexi', name: 'Flexi Allowance', rate: earnings.flexiAmount, monthly: earnings.flexiAmount, arrear: '-', amount: earnings.flexiAmount });
-      }
-      if (earnings.broadband > 0) {
-        earningsLineItems.push({ id: 'broadband', name: 'Broadband Allowance', rate: earnings.broadband, monthly: earnings.broadband, arrear: '-', amount: earnings.broadband });
-      }
-      if (earnings.petrol > 0) {
-        earningsLineItems.push({ id: 'petrol', name: 'Petrol / Fuel Allowance', rate: earnings.petrol, monthly: earnings.petrol, arrear: '-', amount: earnings.petrol });
-      }
-      if (earnings.lta > 0) {
-        earningsLineItems.push({ id: 'lta', name: 'Leave Travel Allowance (LTA)', rate: earnings.lta, monthly: earnings.lta, arrear: '-', amount: earnings.lta });
-      }
-      if (earnings.conveyance > 0) {
-        earningsLineItems.push({ id: 'conveyance', name: 'Conveyance Allowance', rate: earnings.conveyance, monthly: earnings.conveyance, arrear: '-', amount: earnings.conveyance });
-      }
-      if (earnings.medicalAllowance > 0) {
-        earningsLineItems.push({ id: 'medical', name: 'Medical Allowance', rate: earnings.medicalAllowance, monthly: earnings.medicalAllowance, arrear: '-', amount: earnings.medicalAllowance });
-      }
-      if (earnings.overtime > 0) {
-        earningsLineItems.push({ id: 'overtime', name: 'Overtime Pay', rate: earnings.overtime, monthly: earnings.overtime, arrear: '-', amount: earnings.overtime });
-      }
-      if (earnings.earningsMap && typeof earnings.earningsMap === 'object') {
-        const standardKeys = new Set(['basic', 'hra', 'special', 'specialAllowance', 'flexi', 'flexiAmount', 'broadband', 'petrol', 'lta', 'conveyance', 'medical', 'medicalAllowance', 'overtime']);
-        Object.entries(earnings.earningsMap).forEach(([key, val]) => {
-          const amt = Number(val) || 0;
-          if (amt > 0 && !standardKeys.has(key) && !earningsLineItems.some(e => e.id === key)) {
-            const label = key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, ch => ch.toUpperCase());
-            earningsLineItems.push({ id: key, name: label, rate: amt, monthly: amt, arrear: '-', amount: amt });
-          }
-        });
-      }
-    }
-
-    if (Array.isArray(earnings.otherEarnings)) {
-      earnings.otherEarnings.forEach((oe, idx) => {
-        const amt = Number(oe?.amount) || 0;
-        if (amt > 0) {
-          earningsLineItems.push({ id: `other-earning-${idx}`, name: oe.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
-        }
-      });
-    }
-
-    const variablePay = payroll.variablePay || {};
-    if (variablePay.joiningBonus > 0) {
-      earningsLineItems.push({ id: 'joiningBonus', name: 'Joining Bonus', rate: variablePay.joiningBonus, monthly: variablePay.joiningBonus, arrear: 'Bonus', amount: variablePay.joiningBonus });
-    }
-    if (variablePay.incentive > 0) {
-      earningsLineItems.push({ id: 'incentive', name: 'Performance Incentive', rate: variablePay.incentive, monthly: variablePay.incentive, arrear: 'Incentive', amount: variablePay.incentive });
-    }
-    if (variablePay.specialBonus > 0) {
-      earningsLineItems.push({ id: 'specialBonus', name: 'Special Bonus', rate: variablePay.specialBonus, monthly: variablePay.specialBonus, arrear: 'Bonus', amount: variablePay.specialBonus });
-    }
-    if (variablePay.otherAllowanceArrear > 0) {
-      earningsLineItems.push({ id: 'arrear', name: 'Salary Arrears', rate: variablePay.otherAllowanceArrear, monthly: variablePay.otherAllowanceArrear, arrear: 'Arrear', amount: variablePay.otherAllowanceArrear });
-    }
-    if (payroll.totalReimbursementApproved > 0) {
-      earningsLineItems.push({
-        id: 'reimbursements',
-        name: 'Approved Expense Claims',
-        rate: payroll.totalReimbursementApproved,
-        monthly: payroll.totalReimbursementApproved,
-        arrear: 'Claim',
-        amount: payroll.totalReimbursementApproved
-      });
-    }
-
-    // 2. Build Itemized Deductions Lines
     const deductions = payroll.deductions || {};
-    const deductionsLineItems = [];
-
-    if (deductions.pfEmployee > 0) {
-      deductionsLineItems.push({ id: 'pfEmployee', name: 'PF - Employees (EPF 12%)', amount: deductions.pfEmployee });
-    }
-    if (deductions.esiEmployee > 0) {
-      deductionsLineItems.push({ id: 'esiEmployee', name: 'ESIC Deduction', amount: deductions.esiEmployee });
-    }
-    if (deductions.professionalTax > 0) {
-      deductionsLineItems.push({ id: 'pt', name: 'Prof Tax Deduction (PT)', amount: deductions.professionalTax });
-    }
-    if (deductions.tds > 0) {
-      deductionsLineItems.push({ id: 'tds', name: 'Income Tax (TDS)', amount: deductions.tds });
-    }
-    if (deductions.lwfEmployee > 0) {
-      deductionsLineItems.push({ id: 'lwf', name: 'LWF Deduction', amount: deductions.lwfEmployee });
-    }
-    if (deductions.loanDeduction > 0) {
-      deductionsLineItems.push({ id: 'loan', name: 'Loan / Advance Recovery', amount: deductions.loanDeduction });
-    }
-    if (deductions.advanceDeduction > 0) {
-      deductionsLineItems.push({ id: 'advance', name: 'Advance Deduction', amount: deductions.advanceDeduction });
-    }
-    if (deductions.deductionsMap && typeof deductions.deductionsMap === 'object') {
-      const standardDedKeys = new Set(['pf', 'pfEmployee', 'esi', 'esiEmployee', 'pt', 'professionalTax', 'tds', 'lwf', 'lwfEmployee', 'loan', 'loanDeduction', 'advance', 'advanceDeduction']);
-      Object.entries(deductions.deductionsMap).forEach(([key, val]) => {
-        const amt = Number(val) || 0;
-        if (amt > 0 && !standardDedKeys.has(key) && !deductionsLineItems.some(d => d.id === key)) {
-          const label = key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b\w/g, ch => ch.toUpperCase());
-          deductionsLineItems.push({ id: key, name: label, amount: amt });
-        }
-      });
-    }
-    if (Array.isArray(deductions.otherDeductions)) {
-      deductions.otherDeductions.forEach((od, idx) => {
-        const amt = Number(od?.amount) || 0;
-        if (amt > 0) {
-          deductionsLineItems.push({ id: `other-deduction-${idx}`, name: od.name || 'Custom Deduction', amount: amt });
-        }
-      });
-    }
-
-    // 3. Build Employer Contributions
     const empContrib = payroll.employerContributions || {};
-    const employerContributionsLineItems = [];
+    const variablePay = payroll.variablePay || {};
 
-    if (empContrib.pfEmployer > 0) {
-      employerContributionsLineItems.push({
-        id: 'pfEmployer',
-        name: 'Provident Fund (Employer PF)',
-        amount: empContrib.pfEmployer,
-        details: 'Employer PF Contribution (EPF + EPS)'
-      });
-    }
-    if (empContrib.esiEmployer > 0) {
-      employerContributionsLineItems.push({
-        id: 'esiEmployer',
-        name: 'ESI (Employer Share)',
-        amount: empContrib.esiEmployer,
-        details: 'Employee State Insurance (3.25%)'
-      });
-    }
-    if (empContrib.gratuity > 0) {
-      employerContributionsLineItems.push({
-        id: 'gratuity',
-        name: 'Gratuity Provision',
-        amount: empContrib.gratuity,
-        details: 'Retirement Gratuity (4.81%)'
-      });
-    }
-    if (empContrib.lwfEmployer > 0) {
-      employerContributionsLineItems.push({
-        id: 'lwfEmployer',
-        name: 'Labour Welfare Fund (Employer)',
-        amount: empContrib.lwfEmployer,
-        details: 'LWF Contribution'
-      });
-    }
-    if (empContrib.insuranceEmployer > 0) {
-      employerContributionsLineItems.push({
-        id: 'insuranceEmployer',
-        name: 'Insurance (Flexi Benefit)',
-        amount: empContrib.insuranceEmployer,
-        details: 'Group Medical / Flexi Insurance'
-      });
-    }
-    if (empContrib.nps > 0) {
-      employerContributionsLineItems.push({
-        id: 'nps',
-        name: 'Employer NPS',
-        amount: empContrib.nps,
-        details: 'National Pension Scheme'
-      });
-    }
+    const {
+      earningsLineItems,
+      flexiBenefitsLineItems,
+      deductionsLineItems,
+      employerContributionsLineItems
+    } = buildPayslipLineItems({
+      config,
+      compensationType: payroll.compensationType,
+      hoursWorked: payroll.hoursWorked || 0,
+      hourlyRate: payroll.hourlyRate || 0,
+      paidDays: payroll.paidDays || 0,
+      earnings,
+      deductions,
+      employerContributions: empContrib,
+      variablePay,
+      totalReimbursementApproved: payroll.totalReimbursementApproved || 0
+    });
 
     const rawProfileBreakup = (profile?.compensation?.salaryBreakup instanceof Map
       ? Object.fromEntries(profile.compensation.salaryBreakup)
@@ -2177,11 +2240,17 @@ exports.generatePayslip = async (req, res) => {
         payType: payroll.payType || 'salaried',
         compensationType: payroll.compensationType || 'monthly_salary',
         earningsLineItems,
+        flexiBenefitsLineItems,
         deductionsLineItems,
         employerContributionsLineItems,
         totalEmployerContributions,
         annualBenefits,
         monthlyCTC,
+        salaryComponents: config.salaryComponents || [],
+        isPfEnabled: snap.pfEnabled ?? rawProfileBreakup.pfEnabled ?? (empContrib.pfEmployer > 0 || deductions.pfEmployee > 0),
+        isEsiEnabled: snap.esiEnabled ?? rawProfileBreakup.esiEnabled ?? (empContrib.esiEmployer > 0 || deductions.esiEmployee > 0),
+        isPtEnabled: snap.ptEnabled ?? rawProfileBreakup.ptEnabled ?? (deductions.professionalTax > 0),
+        isTdsEnabled: snap.tdsEnabled ?? rawProfileBreakup.tdsEnabled ?? (deductions.tds > 0),
         earnings: payroll.earnings,
         deductions: payroll.deductions,
         variablePay: payroll.variablePay,
