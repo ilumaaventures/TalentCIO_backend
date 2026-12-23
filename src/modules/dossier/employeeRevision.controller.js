@@ -112,6 +112,10 @@ const resolveDisplayValue = async (field, value, companyId) => {
         return value ? 'Yes' : 'No';
     }
 
+    if (field === 'nonWorkforceType') {
+        return value || 'Not Set';
+    }
+
     if (field === 'attendanceMode') {
         if (value === 'clock_in_out') return 'Clock In / Out';
         if (value === 'present_only') return 'Present Only';
@@ -195,6 +199,7 @@ const extractEmployeeState = (user, profile) => {
         workforceStatus: emp.status || (user?.isActive ? 'Active' : 'Inactive'),
         isActive: user?.isActive !== false,
         isTotalWorkforce: user?.isTotalWorkforce !== false,
+        nonWorkforceType: user?.isTotalWorkforce === false ? (user?.nonWorkforceType || null) : null,
 
         // Attendance
         attendanceMode: user?.attendanceMode || emp.attendanceMode || profile?.attendanceMode || 'clock_in_out',
@@ -338,6 +343,15 @@ const applyRevisionToEmployee = async (revision, companyId) => {
 
             case 'isTotalWorkforce':
                 user.isTotalWorkforce = Boolean(revisedValue);
+                if (user.isTotalWorkforce) {
+                    user.nonWorkforceType = null;
+                }
+                break;
+
+            case 'nonWorkforceType':
+                user.nonWorkforceType = ['Internal', 'Vendor'].includes(revisedValue)
+                    ? revisedValue
+                    : null;
                 break;
 
             case 'attendanceMode':
@@ -383,6 +397,10 @@ const applyRevisionToEmployee = async (revision, companyId) => {
     }
 
     // Process Salary & Compensation if modified
+    if (user.isTotalWorkforce !== false) {
+        user.nonWorkforceType = null;
+    }
+
     if (salaryModified || revision.metadata?.salaryBreakup) {
         const config = await PayrollConfig.findOne({ companyId }) || new PayrollConfig({ companyId });
         let calculatedSalary = {};
@@ -1058,6 +1076,17 @@ const getRevisions = async (req, res) => {
                     }
                     if (ch.field === 'workLocation') runningState.workLocation = ch.revisedValue;
                     if (ch.field === 'workforceStatus') runningState.workforceStatus = ch.revisedValue;
+                    if (ch.field === 'isTotalWorkforce') {
+                        runningState.isTotalWorkforce = Boolean(ch.revisedValue);
+                        if (runningState.isTotalWorkforce) {
+                            runningState.nonWorkforceType = null;
+                        }
+                    }
+                    if (ch.field === 'nonWorkforceType') {
+                        runningState.nonWorkforceType = ['Internal', 'Vendor'].includes(ch.revisedValue)
+                            ? ch.revisedValue
+                            : null;
+                    }
                     if (ch.field === 'roles' || ch.field === 'roleId') runningState.roles = ch.revisedValue;
                 }
             }

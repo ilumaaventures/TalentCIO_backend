@@ -110,8 +110,8 @@ const normalizeWorkLocation = (value) => {
     return value.trim();
 };
 
-const USER_LIST_SELECT = 'firstName lastName email roles reportingManagers employeeProfile department departmentRef designationRef workLocation employmentType employeeCode joiningDate isActive isInterviewer isPulledByCalledBy isDeleted profilePicture createdAt updatedAt attendanceMode attendanceShiftCode isTotalWorkforce';
-const USER_MINIMAL_SELECT = 'firstName lastName email roles reportingManagers department departmentRef designationRef workLocation employmentType employeeCode isActive profilePicture attendanceMode attendanceShiftCode isInterviewer isPulledByCalledBy isTotalWorkforce';
+const USER_LIST_SELECT = 'firstName lastName email roles reportingManagers employeeProfile department departmentRef designationRef workLocation employmentType employeeCode joiningDate isActive isInterviewer isPulledByCalledBy isDeleted profilePicture createdAt updatedAt attendanceMode attendanceShiftCode isTotalWorkforce nonWorkforceType';
+const USER_MINIMAL_SELECT = 'firstName lastName email roles reportingManagers department departmentRef designationRef workLocation employmentType employeeCode isActive profilePicture attendanceMode attendanceShiftCode isInterviewer isPulledByCalledBy isTotalWorkforce nonWorkforceType';
 
 const buildUsersListQuery = (companyId, includeDeleted = false, extraFilters = {}, { minimal = false } = {}) => {
     const query = User.find(
@@ -254,6 +254,7 @@ const createUser = async (req, res) => {
         attendanceMode,
         attendanceShiftCode,
         isTotalWorkforce,
+        nonWorkforceType,
         salary
     } = req.body;
 
@@ -334,6 +335,11 @@ const createUser = async (req, res) => {
             ? employeeCode.trim()
             : undefined;
 
+        const resolvedIsTotalWorkforce = isTotalWorkforce !== false;
+        const resolvedNonWorkforceType = !resolvedIsTotalWorkforce && ['Internal', 'Vendor'].includes(nonWorkforceType)
+            ? nonWorkforceType
+            : null;
+
         const user = await User.create({
             companyId: req.companyId,
             firstName,
@@ -351,7 +357,8 @@ const createUser = async (req, res) => {
             reportingManagers: finalReportingManagers,
             attendanceMode: attendanceMode || 'clock_in_out',
             attendanceShiftCode: attendanceShiftCode || 'general',
-            isTotalWorkforce: isTotalWorkforce !== false,
+            isTotalWorkforce: resolvedIsTotalWorkforce,
+            nonWorkforceType: resolvedNonWorkforceType,
         });
 
         // Handle Direct Reports
@@ -516,6 +523,7 @@ const updateUser = async (req, res) => {
         attendanceMode,
         attendanceShiftCode,
         isTotalWorkforce,
+        nonWorkforceType,
         salary
     } = req.body;
     console.log('Update User Body:', req.body); // DEBUG LOG
@@ -599,6 +607,14 @@ const updateUser = async (req, res) => {
         user.attendanceShiftCode = attendanceShiftCode || user.attendanceShiftCode;
         if (Object.prototype.hasOwnProperty.call(req.body, 'isTotalWorkforce')) {
             user.isTotalWorkforce = isTotalWorkforce !== false;
+            if (user.isTotalWorkforce) {
+                user.nonWorkforceType = null;
+            }
+        }
+        if (Object.prototype.hasOwnProperty.call(req.body, 'nonWorkforceType')) {
+            user.nonWorkforceType = user.isTotalWorkforce === false && ['Internal', 'Vendor'].includes(nonWorkforceType)
+                ? nonWorkforceType
+                : null;
         }
         if (joiningDate) user.joiningDate = joiningDate;
         if (Object.prototype.hasOwnProperty.call(req.body, 'flexWeeklyOffCount')) {
@@ -776,7 +792,7 @@ const updateUser = async (req, res) => {
 const getMyTeam = async (req, res) => {
     try {
         const team = await User.find({ reportingManagers: req.user._id, companyId: req.companyId })
-            .select('firstName lastName email roles reportingManagers employeeProfile department workLocation employmentType employeeCode joiningDate isActive profilePicture createdAt updatedAt attendanceMode attendanceShiftCode')
+            .select('firstName lastName email roles reportingManagers employeeProfile department workLocation employmentType employeeCode joiningDate isActive profilePicture createdAt updatedAt attendanceMode attendanceShiftCode isTotalWorkforce nonWorkforceType')
             .populate('roles', 'name')
             .populate('reportingManagers', 'firstName lastName email')
             .populate('employeeProfile', 'hris')
@@ -986,7 +1002,7 @@ const getUserById = async (req, res) => {
             null,
             includeDeleted ? { includeDeleted: true } : undefined
         )
-            .select('firstName lastName email roles reportingManagers department departmentRef designationRef workLocation employmentType employeeCode joiningDate isActive isDeleted profilePicture profilePictureMetadata createdAt updatedAt attendanceMode attendanceShiftCode isTotalWorkforce')
+            .select('firstName lastName email roles reportingManagers department departmentRef designationRef workLocation employmentType employeeCode joiningDate isActive isDeleted profilePicture profilePictureMetadata createdAt updatedAt attendanceMode attendanceShiftCode isTotalWorkforce nonWorkforceType')
             .populate('roles', 'name isSystem')
             .populate('departmentRef', 'name code')
             .populate('designationRef', 'title level')

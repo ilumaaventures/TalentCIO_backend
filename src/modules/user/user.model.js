@@ -50,6 +50,11 @@ const userSchema = new mongoose.Schema({
         type: Boolean,
         default: true
     },
+    nonWorkforceType: {
+        type: String,
+        enum: ['Internal', 'Vendor', null],
+        default: null
+    },
     profilePicture: {
         type: String,
         default: ''

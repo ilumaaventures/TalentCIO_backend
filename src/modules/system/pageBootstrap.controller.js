@@ -280,7 +280,7 @@ exports.getAttendanceBootstrap = async (req, res) => {
         const today = getStartOfDayIST();
 
         const targetUserPromise = User.findOne({ _id: targetUserId, companyId: req.companyId })
-            .select('firstName lastName email roles employmentType flexWeeklyOffCount customFlexibleOffDays joiningDate reportingManagers attendanceMode attendanceShiftCode isTotalWorkforce')
+            .select('firstName lastName email roles employmentType flexWeeklyOffCount customFlexibleOffDays joiningDate reportingManagers attendanceMode attendanceShiftCode isTotalWorkforce nonWorkforceType')
             .populate('roles', 'name')
             .lean();
 
