@@ -150,7 +150,15 @@ userSchema.index({ companyId: 1, roles: 1, isActive: 1 });
 userSchema.index({ companyId: 1, department: 1 });
 userSchema.index({ companyId: 1, reportingManagers: 1 });
 userSchema.index({ companyId: 1, taAssignedClients: 1 });
-userSchema.index({ companyId: 1, email: 1 }, { unique: true });
+userSchema.index(
+    { companyId: 1, email: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            isDeleted: false
+        }
+    }
+);
 userSchema.index(
     { companyId: 1, employeeCode: 1 },
     {

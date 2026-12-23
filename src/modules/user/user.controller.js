@@ -16,6 +16,7 @@ const PayrollConfig = require('../payroll/payrollConfig.model');
 const emailService = require('../../services/emailService');
 const { resolveRolesWithInheritance, getAllPermissions } = require('../../utils/permissionResolver');
 const { invalidateAuthUserCache } = require('../../common/middleware/authMiddleware');
+const { generateNextEmployeeCode } = require('./employeeCodeGenerator');
 
 const checkedLivePhotoUsers = new Set();
 
@@ -259,8 +260,9 @@ const createUser = async (req, res) => {
     } = req.body;
 
     try {
-        // Check if user already exists
-        const userExists = await User.findOne({ email, companyId: req.companyId });
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+        // Check if an active/inactive (non-deleted) user already exists
+        const userExists = await User.findOne({ email: normalizedEmail, companyId: req.companyId });
         if (userExists) {
             return res.status(400).json({ message: 'User already exists' });
         }
@@ -333,7 +335,7 @@ const createUser = async (req, res) => {
 
         const normalizedEmployeeCode = typeof employeeCode === 'string' && employeeCode.trim() !== ''
             ? employeeCode.trim()
-            : undefined;
+            : await generateNextEmployeeCode(req.companyId);
 
         const resolvedIsTotalWorkforce = isTotalWorkforce !== false;
         const resolvedNonWorkforceType = !resolvedIsTotalWorkforce && ['Internal', 'Vendor'].includes(nonWorkforceType)
@@ -438,6 +440,7 @@ const createUser = async (req, res) => {
                 _id: user._id,
                 firstName: user.firstName,
                 email: user.email,
+                employeeCode: user.employeeCode,
                 role: role.name
             });
         } else {
