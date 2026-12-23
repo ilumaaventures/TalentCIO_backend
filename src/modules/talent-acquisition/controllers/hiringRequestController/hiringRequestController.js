@@ -198,6 +198,8 @@ exports.createHiringRequest = async (req, res) => {
             remarks,
             jobDescription: req.body.jobDescription !== undefined ? req.body.jobDescription : (jdText || ''),
             jobDescriptionFile: req.body.jobDescriptionFile !== undefined ? req.body.jobDescriptionFile : (jdFileUrl || ''),
+            aiPrompt: req.body.aiPrompt !== undefined ? String(req.body.aiPrompt || '') : '',
+            interviewQuestions: req.body.interviewQuestions !== undefined ? String(req.body.interviewQuestions || '') : '',
             publicJobDescription: req.body.publicJobDescription !== undefined ? req.body.publicJobDescription : (req.body.jobDescription || jdText || ''),
             publicJobTitle: req.body.publicJobTitle || jobTitle,
             resumeNotificationSettings: {
@@ -872,6 +874,14 @@ exports.updateHiringRequest = async (req, res) => {
             hiringRequest.jobDescriptionFile = req.body.jobDescriptionFile;
         } else if (jdFileUrl !== undefined) {
             hiringRequest.jobDescriptionFile = jdFileUrl;
+        }
+
+        if (req.body.aiPrompt !== undefined) {
+            hiringRequest.aiPrompt = String(req.body.aiPrompt || '');
+        }
+
+        if (req.body.interviewQuestions !== undefined) {
+            hiringRequest.interviewQuestions = String(req.body.interviewQuestions || '');
         }
 
         if (req.body.publicJobDescription !== undefined) {

@@ -117,6 +117,8 @@ const createPosition = async (req, res) => {
             jobDescription: String(body.jobDescription || ''),
             educationalRequirements: String(body.educationalRequirements || '').trim(),
             additionalRequirements: String(body.additionalRequirements || '').trim(),
+            aiPrompt: String(body.aiPrompt || ''),
+            interviewQuestions: String(body.interviewQuestions || ''),
             jdSource: body.jdSource || { parserMode: 'manual' },
             positionOwnerId,
             createdBy: req.atsActor.userId,
@@ -355,7 +357,7 @@ const updatePosition = async (req, res) => {
         const position = req.atsPosition;
         const body = req.body || {};
 
-        const updatableStrings = ['title', 'department', 'clientName', 'experienceText', 'location', 'workMode', 'employmentType', 'jobDescription', 'educationalRequirements', 'additionalRequirements', 'priority'];
+        const updatableStrings = ['title', 'department', 'clientName', 'experienceText', 'location', 'workMode', 'employmentType', 'jobDescription', 'educationalRequirements', 'additionalRequirements', 'aiPrompt', 'interviewQuestions', 'priority'];
         updatableStrings.forEach((field) => {
             if (body[field] !== undefined) position[field] = body[field];
         });
@@ -863,6 +865,8 @@ const importHiringRequestToAts = async (req, res) => {
             },
             openPositions: Math.max(1, Number(hr.hiringDetails?.openPositions || 1)),
             jobDescription: hr.jobDescription || hr.publicJobDescription || '',
+            aiPrompt: hr.aiPrompt || '',
+            interviewQuestions: hr.interviewQuestions || '',
             jdSource: {
                 fileUrl: hr.jobDescriptionFile || '',
                 parserMode: 'manual'

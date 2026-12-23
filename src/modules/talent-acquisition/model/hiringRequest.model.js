@@ -275,6 +275,8 @@ const HiringRequestSchema = new mongoose.Schema({
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     jobDescription: { type: String },
     jobDescriptionFile: { type: String }, // Cloudinary URL
+    aiPrompt: { type: String, default: '' },
+    interviewQuestions: { type: String, default: '' },
 
     // Tracking Reopened Requisitions
     previousRequestId: { type: mongoose.Schema.Types.ObjectId, ref: 'HiringRequest' },

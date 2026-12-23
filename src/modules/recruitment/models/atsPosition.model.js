@@ -137,6 +137,14 @@ const atsPositionSchema = new mongoose.Schema({
         default: '',
         trim: true
     },
+    aiPrompt: {
+        type: String,
+        default: ''
+    },
+    interviewQuestions: {
+        type: String,
+        default: ''
+    },
     jdSource: {
         type: jdSourceSchema,
         default: () => ({})
