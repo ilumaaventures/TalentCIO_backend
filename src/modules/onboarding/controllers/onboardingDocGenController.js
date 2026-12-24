@@ -30,7 +30,8 @@ const getSalaryBreakups = async (employee) => {
         const { processCalculatedSalary, buildPayrollSnapshot } = require('../../payroll/payrollMath');
         const config = await PayrollConfig.findOne({ companyId: employee.companyId });
         if (config) {
-            const { master } = processCalculatedSalary(employee.salary || {}, config, annualCTC, monthlyCTC);
+            const source = employee.salary || {};
+            const { master } = processCalculatedSalary(source, config, annualCTC, monthlyCTC);
             if (master) {
                 const earningsList = [];
                 const comps = config.salaryComponents && config.salaryComponents.length > 0 ? config.salaryComponents : [];
@@ -104,7 +105,6 @@ const getSalaryBreakups = async (employee) => {
                 }
                 breakups['contributions_breakdown'] = contributionsList;
 
-                const source = employee.salary || {};
                 const payroll = buildPayrollSnapshot(source, config, {
                     workingDays: config.defaultWorkingDays,
                     paidDays: config.defaultWorkingDays,
@@ -217,17 +217,55 @@ const getSalaryBreakups = async (employee) => {
                 breakups['annexure_a'] = salaryTableXml;
                 breakups['annexureA'] = salaryTableXml;
 
+                const registerTag = (key, amount) => {
+                    if (!key) return;
+                    const monthlyFormatted = formatCurrency(amount);
+                    const annualFormatted = formatCurrency((Number(amount) || 0) * 12);
+                    breakups[key] = monthlyFormatted;
+                    breakups[`${key}_annual`] = annualFormatted;
+
+                    const cleanId = String(key).replace(/([A-Z])/g, '_$1').toLowerCase();
+                    breakups[cleanId] = monthlyFormatted;
+                    breakups[`${cleanId}_annual`] = annualFormatted;
+                    if (!cleanId.endsWith('_allowance') && !cleanId.startsWith('custom_')) {
+                        breakups[`${cleanId}_allowance`] = monthlyFormatted;
+                        breakups[`${cleanId}_allowance_annual`] = annualFormatted;
+                    }
+                };
+
                 if (master.earningsMap) {
                     Object.entries(master.earningsMap).forEach(([id, val]) => {
-                        breakups[id] = formatCurrency(val);
-                        breakups[`${id}_annual`] = formatCurrency(val * 12);
+                        registerTag(id, val);
+                    });
+                }
 
-                        const cleanId = id.replace(/([A-Z])/g, '_$1').toLowerCase();
-                        breakups[cleanId] = formatCurrency(val);
-                        breakups[`${cleanId}_annual`] = formatCurrency(val * 12);
-                        if (!cleanId.endsWith('_allowance')) {
-                            breakups[`${cleanId}_allowance`] = formatCurrency(val);
-                            breakups[`${cleanId}_allowance_annual`] = formatCurrency(val * 12);
+                if (master.deductionsMap) {
+                    Object.entries(master.deductionsMap).forEach(([id, val]) => {
+                        registerTag(id, val);
+                    });
+                }
+
+                // Register clean human-readable name slugs for all configured salary components (e.g. meal_allowance, medical_insurance)
+                if (Array.isArray(config.salaryComponents)) {
+                    config.salaryComponents.forEach((c) => {
+                        const rawNameSlug = String(c.name || '')
+                            .trim()
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]+/g, '_')
+                            .replace(/^_|_$/g, '');
+                        let val;
+                        if (c.type === 'deduction') {
+                            val = master.deductionsMap?.[c.id];
+                            if (val === undefined && /insurance/i.test(c.name || c.id)) val = master.insurance;
+                            if (val === undefined && (/^lta$/i.test(c.id) || /leave travel/i.test(c.name || ''))) val = master.lta;
+                        } else {
+                            val = getEarningVal(c.id);
+                        }
+                        if (val !== undefined) {
+                            registerTag(c.id, val);
+                            if (rawNameSlug && rawNameSlug !== c.id) {
+                                registerTag(rawNameSlug, val);
+                            }
                         }
                     });
                 }
@@ -236,8 +274,44 @@ const getSalaryBreakups = async (employee) => {
                 breakups['basic_salary_annual'] = formatCurrency(master.basicMaster * 12);
                 breakups['hra'] = formatCurrency(master.hraMaster);
                 breakups['hra_annual'] = formatCurrency(master.hraMaster * 12);
-                breakups['special_allowance'] = formatCurrency(master.specialAllowance);
-                breakups['special_allowance_annual'] = formatCurrency(master.specialAllowance * 12);
+                const resolvedSpecial = master.specialAllowance > 0 ? master.specialAllowance : (master.flexi || 0);
+                breakups['special_allowance'] = formatCurrency(resolvedSpecial);
+                breakups['special_allowance_annual'] = formatCurrency(resolvedSpecial * 12);
+                breakups['flexi'] = formatCurrency(master.flexi || 0);
+                breakups['flexi_annual'] = formatCurrency((master.flexi || 0) * 12);
+                breakups['flexi_allowance'] = formatCurrency(master.flexi || 0);
+                breakups['flexi_allowance_annual'] = formatCurrency((master.flexi || 0) * 12);
+                breakups['broadband'] = formatCurrency(master.broadband || 0);
+                breakups['broadband_annual'] = formatCurrency((master.broadband || 0) * 12);
+                breakups['petrol'] = formatCurrency(master.petrol || 0);
+                breakups['petrol_annual'] = formatCurrency((master.petrol || 0) * 12);
+                breakups['lta'] = formatCurrency(master.lta || 0);
+                breakups['lta_annual'] = formatCurrency((master.lta || 0) * 12);
+                breakups['conveyance'] = formatCurrency(master.conveyance || 0);
+                breakups['conveyance_annual'] = formatCurrency((master.conveyance || 0) * 12);
+                breakups['medical'] = formatCurrency(master.medicalAllowance || 0);
+                breakups['medical_annual'] = formatCurrency((master.medicalAllowance || 0) * 12);
+                breakups['insurance'] = formatCurrency(master.insurance || 0);
+                breakups['insurance_annual'] = formatCurrency((master.insurance || 0) * 12);
+                breakups['pf_employer'] = formatCurrency(master.pfEmployer || 0);
+                breakups['pf_employer_annual'] = formatCurrency((master.pfEmployer || 0) * 12);
+                breakups['pf_employee'] = formatCurrency(master.pfEmployee || 0);
+                breakups['pf_employee_annual'] = formatCurrency((master.pfEmployee || 0) * 12);
+                breakups['gratuity'] = formatCurrency(master.gratuity || 0);
+                breakups['gratuity_annual'] = formatCurrency((master.gratuity || 0) * 12);
+                breakups['lwf_employer'] = formatCurrency(master.lwfEmployer || 0);
+                breakups['lwf_employer_annual'] = formatCurrency((master.lwfEmployer || 0) * 12);
+                breakups['lwf_employee'] = formatCurrency(master.lwfEmployee || 0);
+                breakups['lwf_employee_annual'] = formatCurrency((master.lwfEmployee || 0) * 12);
+                breakups['tds'] = formatCurrency(master.tds || 0);
+                breakups['tds_annual'] = formatCurrency((master.tds || 0) * 12);
+                breakups['monthly_gross'] = formatCurrency(totalMonthlyGross);
+                breakups['annual_gross'] = formatCurrency(totalAnnualGross);
+                breakups['monthly_ctc'] = formatCurrency(monthlyCTC);
+                breakups['annual_ctc'] = formatCurrency(annualCTC);
+                breakups['annual_salary'] = formatCurrency(annualCTC);
+                breakups['net_take_home'] = formatCurrency(netMonthly);
+                breakups['net_take_home_annual'] = formatCurrency(netAnnual);
             }
         }
     } catch (err) {
