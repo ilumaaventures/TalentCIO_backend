@@ -113,6 +113,11 @@ const PayrollSchema = new mongoose.Schema({
     totalEarnings: { type: Number, required: true, default: 0 }
   },
 
+  // Fixed monthly master rates preserved for payslip "Rate" column regardless of LOP/day proration
+  masterEarnings: { type: mongoose.Schema.Types.Mixed, default: {} },
+  masterDeductions: { type: mongoose.Schema.Types.Mixed, default: {} },
+  masterEmployerContributions: { type: mongoose.Schema.Types.Mixed, default: {} },
+
   // Employer Contributions
   employerContributions: {
     pfEmployer: { type: Number, default: 0 },

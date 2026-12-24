@@ -97,23 +97,187 @@ const isInsuranceComponentDef = (c) =>
   c?.id === 'insuranceAmount' ||
   (c?.name && String(c.name).toLowerCase().includes('insurance'));
 
+const extractSnapshotMasterRates = (snapshot = {}, config = {}) => {
+  const m = snapshot.master || snapshot.masterStructure || {};
+  const salaryComponents = Array.isArray(config?.salaryComponents) ? config.salaryComponents : [];
+  const ltaComp = salaryComponents.find(isLtaComponentDef);
+  const isLtaDed = Boolean(ltaComp && ltaComp.type === 'deduction');
+  const earningsMap = m.earningsMap || snapshot.masterEarnings || {};
+  const deductionsMap = m.deductionsMap || snapshot.masterDeductions || {};
+  const masterCustomAllowances = Array.isArray(snapshot.masterCustomAllowances)
+    ? snapshot.masterCustomAllowances
+    : [];
+
+  return {
+    masterEarnings: {
+      ...earningsMap,
+      basic: m.basicMaster || 0,
+      hra: m.hraMaster || 0,
+      flexiAmount: m.flexi || 0,
+      broadband: m.broadband || 0,
+      petrol: m.petrol || 0,
+      lta: isLtaDed ? 0 : (m.lta || 0),
+      specialAllowance: m.specialAllowance || 0,
+      conveyance: m.conveyance || 0,
+      medicalAllowance: m.medicalAllowance || 0,
+      customAllowances: masterCustomAllowances,
+      earningsMap
+    },
+    masterDeductions: {
+      ...deductionsMap,
+      deductionsMap,
+      insurance: m.insurance || 0
+    },
+    masterEmployerContributions: {
+      pfEmployer: m.pfEmployer || 0,
+      esiEmployer: m.esiEmployer || 0,
+      gratuity: m.gratuity || 0,
+      lwfEmployer: m.lwfEmployer || 0,
+      insuranceEmployer: m.insurance || 0,
+      nps: m.employerNPS || 0
+    }
+  };
+};
+
+const resolveMasterRatesForPayroll = (payroll = {}, profile = null, config = {}) => {
+  const savedMe = payroll.masterEarnings;
+  const hasSavedMe = savedMe && typeof savedMe === 'object' && (
+    Number(savedMe.basic) > 0 ||
+    Object.keys(savedMe.earningsMap || {}).length > 0 ||
+    Object.keys(savedMe).some((k) => !['customAllowances', 'earningsMap'].includes(k) && Number(savedMe[k]) > 0)
+  );
+  if (hasSavedMe) {
+    return {
+      masterEarnings: savedMe,
+      masterDeductions: payroll.masterDeductions || {},
+      masterEmployerContributions: payroll.masterEmployerContributions || {}
+    };
+  }
+
+  const snap = payroll.employeeSnapshot || {};
+  const earnings = payroll.earnings || {};
+  const deductions = payroll.deductions || {};
+  const empContrib = payroll.employerContributions || {};
+  const workingDays = Number(payroll.workingDays) || 0;
+  const paidDays = payroll.paidDays !== undefined && payroll.paidDays !== null ? Number(payroll.paidDays) : workingDays;
+  const ratio = workingDays > 0 ? Math.min(Math.max(0, paidDays) / workingDays, 1) : 1;
+
+  const rawProfileBreakup = (profile?.compensation?.salaryBreakup instanceof Map
+    ? Object.fromEntries(profile.compensation.salaryBreakup)
+    : profile?.compensation?.salaryBreakup) || {};
+  const monthlyCTC = Number(snap.monthlyCTC) || Number(profile?.compensation?.ctc) || Number(rawProfileBreakup.monthlyCTC) || 0;
+  const rawBasicPct = snap.basicPercent ?? rawProfileBreakup.basicPercent ?? config.basicPercent ?? 0.5;
+  const rawHraPct = snap.hraPercent ?? rawProfileBreakup.hraPercent ?? config.hraPercent ?? 0.5;
+
+  let profileMaster = {};
+  if (monthlyCTC > 0 || Object.keys(rawProfileBreakup).length > 0) {
+    profileMaster = buildMasterSalaryStructure({
+      ...rawProfileBreakup,
+      _id: payroll.user?._id || payroll.user,
+      _month: payroll.month,
+      monthlyCTC,
+      annualCTC: monthlyCTC ? monthlyCTC * 12 : (Number(rawProfileBreakup.annualCTC) || 0),
+      compensationType: payroll.compensationType || snap.compensationType || rawProfileBreakup.compensationType || 'monthly_salary',
+      pfEnabled: snap.pfEnabled ?? rawProfileBreakup.pfEnabled ?? true,
+      esiEnabled: snap.esiEnabled ?? rawProfileBreakup.esiEnabled ?? true,
+      ptEnabled: snap.ptEnabled ?? rawProfileBreakup.ptEnabled ?? true,
+      lwfEnabled: snap.lwfEnabled ?? rawProfileBreakup.lwfEnabled ?? true,
+      gratuityEnabled: snap.gratuityEnabled ?? rawProfileBreakup.gratuityEnabled ?? true,
+      tdsEnabled: snap.tdsEnabled ?? rawProfileBreakup.tdsEnabled ?? true,
+      ltaEnabled: snap.ltaEnabled ?? rawProfileBreakup.ltaEnabled ?? true,
+      includePfInCTC: snap.includePfInCTC ?? rawProfileBreakup.includePfInCTC ?? false,
+      includeGratuityInCTC: snap.includeGratuityInCTC ?? rawProfileBreakup.includeGratuityInCTC ?? true,
+      basicPercent: Number(rawBasicPct) > 1 ? Number(rawBasicPct) / 100 : Number(rawBasicPct),
+      hraPercent: Number(rawHraPct) > 1 ? Number(rawHraPct) / 100 : Number(rawHraPct)
+    }, config) || {};
+  }
+
+  const unprorate = (earnedVal, profileVal) => {
+    const e = Number(earnedVal) || 0;
+    const p = Number(profileVal) || 0;
+    if (ratio >= 0.999) return e;
+    if (ratio > 0) {
+      if (p > 0 && (Math.abs((p * ratio) - e) <= 1.5 || Math.abs(p - e) <= 1.5)) return p;
+      return e > 0 ? Math.round((e / ratio) * 100) / 100 : p;
+    }
+    return p;
+  };
+
+  const salaryComponents = Array.isArray(config?.salaryComponents) ? config.salaryComponents : [];
+  const ltaComp = salaryComponents.find(isLtaComponentDef);
+  const isLtaDed = Boolean(ltaComp && ltaComp.type === 'deduction');
+
+  const earningsMap = {};
+  const earnKeys = new Set([
+    ...Object.keys(earnings.earningsMap || {}),
+    ...Object.keys(profileMaster.earningsMap || {})
+  ]);
+  earnKeys.forEach((k) => {
+    earningsMap[k] = unprorate(earnings.earningsMap?.[k], profileMaster.earningsMap?.[k]);
+  });
+
+  const deductionsMap = {};
+  const dedKeys = new Set([
+    ...Object.keys(deductions.deductionsMap || {}),
+    ...Object.keys(profileMaster.deductionsMap || {})
+  ]);
+  dedKeys.forEach((k) => {
+    deductionsMap[k] = unprorate(deductions.deductionsMap?.[k], profileMaster.deductionsMap?.[k]);
+  });
+
+  return {
+    masterEarnings: {
+      ...earningsMap,
+      basic: unprorate(earnings.basic, profileMaster.basicMaster),
+      hra: unprorate(earnings.hra, profileMaster.hraMaster),
+      flexiAmount: unprorate(earnings.flexiAmount ?? earnings.flexi, profileMaster.flexi),
+      broadband: unprorate(earnings.broadband, profileMaster.broadband),
+      petrol: unprorate(earnings.petrol, profileMaster.petrol),
+      lta: isLtaDed ? 0 : unprorate(earnings.lta, profileMaster.lta),
+      specialAllowance: unprorate(earnings.specialAllowance, profileMaster.specialAllowance),
+      conveyance: unprorate(earnings.conveyance, profileMaster.conveyance),
+      medicalAllowance: unprorate(earnings.medicalAllowance, profileMaster.medicalAllowance),
+      earningsMap
+    },
+    masterDeductions: {
+      ...deductionsMap,
+      deductionsMap,
+      insurance: Number(empContrib.insuranceEmployer) > 0 ? Number(empContrib.insuranceEmployer) : (Number(profileMaster.insurance) || 0)
+    },
+    masterEmployerContributions: {
+      pfEmployer: unprorate(empContrib.pfEmployer, profileMaster.pfEmployer),
+      esiEmployer: unprorate(empContrib.esiEmployer, profileMaster.esiEmployer),
+      gratuity: unprorate(empContrib.gratuity, profileMaster.gratuity),
+      lwfEmployer: Number(empContrib.lwfEmployer) > 0 ? Number(empContrib.lwfEmployer) : (Number(profileMaster.lwfEmployer) || 0),
+      insuranceEmployer: Number(empContrib.insuranceEmployer) > 0 ? Number(empContrib.insuranceEmployer) : (Number(profileMaster.insurance) || 0),
+      nps: Number(empContrib.nps) > 0 ? Number(empContrib.nps) : (Number(profileMaster.employerNPS) || 0)
+    }
+  };
+};
+
 const buildPayslipLineItems = ({
   config = {},
   compensationType = 'monthly_salary',
   hoursWorked = 0,
   hourlyRate = 0,
+  dailyRate = 0,
   paidDays = 0,
   earnings = {},
   deductions = {},
   employerContributions = {},
   variablePay = {},
-  totalReimbursementApproved = 0
+  totalReimbursementApproved = 0,
+  masterEarnings = {},
+  masterDeductions = {},
+  masterEmployerContributions = {}
 }) => {
   const salaryComponents = Array.isArray(config?.salaryComponents) ? config.salaryComponents : [];
   const earningsLineItems = [];
   const flexiBenefitsLineItems = [];
   const deductionsLineItems = [];
   const employerContributionsLineItems = [];
+  const masterEarnMap = (masterEarnings && typeof masterEarnings.earningsMap === 'object') ? masterEarnings.earningsMap : {};
+  const masterDedMap = (masterDeductions && typeof masterDeductions.deductionsMap === 'object') ? masterDeductions.deductionsMap : {};
 
   if (compensationType === 'hourly') {
     const total = earnings.totalEarnings || (hoursWorked * hourlyRate);
@@ -126,19 +290,44 @@ const buildPayslipLineItems = ({
       amount: total
     });
   } else if (compensationType === 'daily_wage') {
+    const earnedTotal = Number(earnings.totalEarnings) || 0;
+    const fixedDailyRate = Number(dailyRate) > 0
+      ? Number(dailyRate)
+      : (paidDays > 0 ? Math.round((earnedTotal / paidDays) * 100) / 100 : earnedTotal);
     earningsLineItems.push({
       id: 'daily',
       name: 'Daily Wage Earnings',
-      rate: earnings.totalEarnings,
-      monthly: earnings.totalEarnings,
+      rate: fixedDailyRate,
+      monthly: earnedTotal,
       arrear: `${paidDays} days`,
-      amount: earnings.totalEarnings
+      amount: earnedTotal
     });
   } else {
-    const pushEarning = (id, name, amt) => {
-      const val = Number(amt) || 0;
-      if (val > 0 && !earningsLineItems.some((e) => e.id === id)) {
-        earningsLineItems.push({ id, name, rate: val, monthly: val, arrear: '-', amount: val });
+    const resolveMasterEarningRate = (id, explicitMaster) => {
+      if (explicitMaster !== undefined && explicitMaster !== null) return Number(explicitMaster) || 0;
+      if (masterEarnMap[id] !== undefined && masterEarnMap[id] !== null) return Number(masterEarnMap[id]) || 0;
+      if (masterEarnings?.[id] !== undefined && masterEarnings?.[id] !== null) return Number(masterEarnings[id]) || 0;
+      if (id === 'flexi') {
+        const v = masterEarnings?.flexiAmount ?? masterEarnings?.flexi ?? masterEarnMap.flexi;
+        if (v !== undefined && v !== null) return Number(v) || 0;
+      }
+      if (id === 'special') {
+        const v = masterEarnings?.specialAllowance ?? masterEarnings?.special ?? masterEarnMap.special;
+        if (v !== undefined && v !== null) return Number(v) || 0;
+      }
+      if (id === 'medical') {
+        const v = masterEarnings?.medicalAllowance ?? masterEarnings?.medical ?? masterEarnMap.medical;
+        if (v !== undefined && v !== null) return Number(v) || 0;
+      }
+      return undefined;
+    };
+
+    const pushEarning = (id, name, amt, explicitMaster) => {
+      const monthlyVal = Number(amt) || 0;
+      const resolvedMaster = resolveMasterEarningRate(id, explicitMaster);
+      const rateVal = resolvedMaster !== undefined ? resolvedMaster : monthlyVal;
+      if ((rateVal > 0 || monthlyVal > 0) && !earningsLineItems.some((e) => e.id === id)) {
+        earningsLineItems.push({ id, name, rate: rateVal, monthly: monthlyVal, arrear: '-', amount: monthlyVal });
       }
     };
 
@@ -179,23 +368,30 @@ const buildPayslipLineItems = ({
     }
     pushEarning('conveyance', 'Conveyance Allowance', earnings.conveyance);
     pushEarning('medical', 'Medical Allowance', earnings.medicalAllowance);
-    pushEarning('overtime', 'Overtime Pay', earnings.overtime);
+    pushEarning('overtime', 'Overtime Pay', earnings.overtime, 0);
 
-    if (earnings.earningsMap && typeof earnings.earningsMap === 'object') {
+    const dynamicEarnKeys = new Set([
+      ...Object.keys(earnings.earningsMap || {}),
+      ...Object.keys(masterEarnMap || {})
+    ]);
+    if (dynamicEarnKeys.size > 0) {
       const aliasMap = new Set(['specialAllowance', 'flexiAmount', 'medicalAllowance', 'overtime']);
-      Object.entries(earnings.earningsMap).forEach(([key, val]) => {
+      dynamicEarnKeys.forEach((key) => {
         if (!aliasMap.has(key)) {
-          pushEarning(key, formatComponentLabel(key, salaryComponents), val);
+          pushEarning(key, formatComponentLabel(key, salaryComponents), earnings.earningsMap?.[key]);
         }
       });
     }
   }
 
+  const masterCustomList = Array.isArray(masterEarnings?.customAllowances) ? masterEarnings.customAllowances : [];
   if (Array.isArray(earnings.customAllowances)) {
     earnings.customAllowances.forEach((ca, idx) => {
       const amt = Number(ca?.amount) || 0;
-      if (amt > 0) {
-        earningsLineItems.push({ id: `custom-allowance-${idx}`, name: ca.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
+      const matchingMaster = masterCustomList[idx]?.amount ?? masterCustomList.find((mc) => mc?.name === ca?.name)?.amount;
+      const rateVal = matchingMaster !== undefined ? (Number(matchingMaster) || 0) : amt;
+      if (amt > 0 || rateVal > 0) {
+        earningsLineItems.push({ id: `custom-allowance-${idx}`, name: ca.name || 'Custom Allowance', rate: rateVal, monthly: amt, arrear: '-', amount: amt });
       }
     });
   }
@@ -203,27 +399,27 @@ const buildPayslipLineItems = ({
     earnings.otherEarnings.forEach((oe, idx) => {
       const amt = Number(oe?.amount) || 0;
       if (amt > 0) {
-        earningsLineItems.push({ id: `other-earning-${idx}`, name: oe.name || 'Custom Allowance', rate: amt, monthly: amt, arrear: '-', amount: amt });
+        earningsLineItems.push({ id: `other-earning-${idx}`, name: oe.name || 'Custom Allowance', rate: 0, monthly: amt, arrear: '-', amount: amt });
       }
     });
   }
   if (variablePay.joiningBonus > 0) {
-    earningsLineItems.push({ id: 'joiningBonus', name: 'Joining Bonus', rate: variablePay.joiningBonus, monthly: variablePay.joiningBonus, arrear: 'Bonus', amount: variablePay.joiningBonus });
+    earningsLineItems.push({ id: 'joiningBonus', name: 'Joining Bonus', rate: 0, monthly: variablePay.joiningBonus, arrear: 'Bonus', amount: variablePay.joiningBonus });
   }
   if (variablePay.incentive > 0) {
-    earningsLineItems.push({ id: 'incentive', name: 'Performance Incentive', rate: variablePay.incentive, monthly: variablePay.incentive, arrear: 'Incentive', amount: variablePay.incentive });
+    earningsLineItems.push({ id: 'incentive', name: 'Performance Incentive', rate: 0, monthly: variablePay.incentive, arrear: 'Incentive', amount: variablePay.incentive });
   }
   if (variablePay.specialBonus > 0) {
-    earningsLineItems.push({ id: 'specialBonus', name: 'Special Bonus', rate: variablePay.specialBonus, monthly: variablePay.specialBonus, arrear: 'Bonus', amount: variablePay.specialBonus });
+    earningsLineItems.push({ id: 'specialBonus', name: 'Special Bonus', rate: 0, monthly: variablePay.specialBonus, arrear: 'Bonus', amount: variablePay.specialBonus });
   }
   if (variablePay.otherAllowanceArrear > 0) {
-    earningsLineItems.push({ id: 'arrear', name: 'Salary Arrears', rate: variablePay.otherAllowanceArrear, monthly: variablePay.otherAllowanceArrear, arrear: 'Arrear', amount: variablePay.otherAllowanceArrear });
+    earningsLineItems.push({ id: 'arrear', name: 'Salary Arrears', rate: 0, monthly: variablePay.otherAllowanceArrear, arrear: 'Arrear', amount: variablePay.otherAllowanceArrear });
   }
   if (totalReimbursementApproved > 0) {
     earningsLineItems.push({
       id: 'reimbursements',
       name: 'Approved Expense Claims',
-      rate: totalReimbursementApproved,
+      rate: 0,
       monthly: totalReimbursementApproved,
       arrear: 'Claim',
       amount: totalReimbursementApproved
@@ -250,35 +446,54 @@ const buildPayslipLineItems = ({
       if (amt <= 0 && isInsuranceComponentDef(c)) {
         amt = Number(employerContributions.insuranceEmployer) || 0;
       }
-      if (amt <= 0) return;
+
+      let masterRateRaw = masterDedMap[c.id] ?? masterDeductions?.[c.id];
+      if (masterRateRaw === undefined && isLtaComponentDef(c)) {
+        masterRateRaw = masterDedMap.lta ?? masterDeductions?.lta ?? masterEarnings?.lta;
+      }
+      if (masterRateRaw === undefined && isInsuranceComponentDef(c)) {
+        masterRateRaw = masterEmployerContributions?.insuranceEmployer ?? masterDeductions?.insurance ?? employerContributions.insuranceEmployer;
+      }
+      const rateVal = masterRateRaw !== undefined && masterRateRaw !== null ? (Number(masterRateRaw) || 0) : amt;
+
+      if (amt <= 0 && rateVal <= 0) return;
       const isFlexiBenefit = Boolean(c.deductFromFlexi === true || c.includeInCTC === true);
       if (isFlexiBenefit) {
         if (!flexiBenefitsLineItems.some((f) => f.id === c.id)) {
-          flexiBenefitsLineItems.push({ id: c.id, name: c.name || formatComponentLabel(c.id, salaryComponents), amount: amt });
+          flexiBenefitsLineItems.push({ id: c.id, name: c.name || formatComponentLabel(c.id, salaryComponents), rate: rateVal, amount: amt });
         }
-      } else if (!standardDedKeys.has(c.id) && !deductionsLineItems.some((d) => d.id === c.id)) {
+      } else if (amt > 0 && !standardDedKeys.has(c.id) && !deductionsLineItems.some((d) => d.id === c.id)) {
         deductionsLineItems.push({ id: c.id, name: c.name || formatComponentLabel(c.id, salaryComponents), amount: amt });
       }
     });
 
-  if (deductions.deductionsMap && typeof deductions.deductionsMap === 'object') {
-    Object.entries(deductions.deductionsMap).forEach(([key, val]) => {
-      const amt = Number(val) || 0;
-      if (amt <= 0 || standardDedKeys.has(key)) return;
+  const dynamicDedKeys = new Set([
+    ...Object.keys(deductions.deductionsMap || {}),
+    ...Object.keys(masterDedMap || {})
+  ]);
+  if (dynamicDedKeys.size > 0) {
+    dynamicDedKeys.forEach((key) => {
+      const amt = Number(deductions.deductionsMap?.[key]) || 0;
+      const masterRateRaw = masterDedMap[key] ?? masterDeductions?.[key];
+      const rateVal = masterRateRaw !== undefined && masterRateRaw !== null ? (Number(masterRateRaw) || 0) : amt;
+      if ((amt <= 0 && rateVal <= 0) || standardDedKeys.has(key)) return;
       const compDef = salaryComponents.find((c) => c.id === key);
       const isFlexiBenefit = Boolean(compDef && (compDef.deductFromFlexi === true || compDef.includeInCTC === true));
       if (isFlexiBenefit) {
         if (!flexiBenefitsLineItems.some((f) => f.id === key)) {
-          flexiBenefitsLineItems.push({ id: key, name: compDef?.name || formatComponentLabel(key, salaryComponents), amount: amt });
+          flexiBenefitsLineItems.push({ id: key, name: compDef?.name || formatComponentLabel(key, salaryComponents), rate: rateVal, amount: amt });
         }
-      } else if (!deductionsLineItems.some((d) => d.id === key)) {
+      } else if (amt > 0 && !deductionsLineItems.some((d) => d.id === key)) {
         deductionsLineItems.push({ id: key, name: formatComponentLabel(key, salaryComponents), amount: amt });
       }
     });
   }
 
-  if (Number(employerContributions.insuranceEmployer) > 0 && !flexiBenefitsLineItems.some((f) => isInsuranceComponentDef(f))) {
-    flexiBenefitsLineItems.push({ id: 'insurance', name: 'Insurance', amount: Number(employerContributions.insuranceEmployer) });
+  const insAmt = Number(employerContributions.insuranceEmployer) || 0;
+  const insMasterRaw = masterEmployerContributions?.insuranceEmployer ?? masterDeductions?.insurance;
+  const insRate = insMasterRaw !== undefined && insMasterRaw !== null ? (Number(insMasterRaw) || 0) : insAmt;
+  if ((insAmt > 0 || insRate > 0) && !flexiBenefitsLineItems.some((f) => isInsuranceComponentDef(f))) {
+    flexiBenefitsLineItems.push({ id: 'insurance', name: 'Insurance', rate: insRate, amount: insAmt });
   }
 
   if (Array.isArray(deductions.otherDeductions)) {
@@ -290,21 +505,20 @@ const buildPayslipLineItems = ({
     });
   }
 
-  if (employerContributions.pfEmployer > 0) {
-    employerContributionsLineItems.push({ id: 'pfEmployer', name: 'Provident Fund (Employer PF)', amount: employerContributions.pfEmployer, details: 'Employer PF Contribution (EPF + EPS)' });
-  }
-  if (employerContributions.esiEmployer > 0) {
-    employerContributionsLineItems.push({ id: 'esiEmployer', name: 'ESI (Employer Share)', amount: employerContributions.esiEmployer, details: 'Employee State Insurance (3.25%)' });
-  }
-  if (employerContributions.gratuity > 0) {
-    employerContributionsLineItems.push({ id: 'gratuity', name: 'Gratuity Provision', amount: employerContributions.gratuity, details: 'Retirement Gratuity (4.81%)' });
-  }
-  if (employerContributions.lwfEmployer > 0) {
-    employerContributionsLineItems.push({ id: 'lwfEmployer', name: 'Labour Welfare Fund (Employer)', amount: employerContributions.lwfEmployer, details: 'LWF Contribution' });
-  }
-  if (employerContributions.nps > 0) {
-    employerContributionsLineItems.push({ id: 'nps', name: 'Employer NPS', amount: employerContributions.nps, details: 'National Pension Scheme' });
-  }
+  const pushRetiral = (id, name, details, key) => {
+    const amt = Number(employerContributions[key]) || 0;
+    const rawMaster = masterEmployerContributions?.[key];
+    const rateVal = rawMaster !== undefined && rawMaster !== null ? (Number(rawMaster) || 0) : amt;
+    if (amt > 0 || rateVal > 0) {
+      employerContributionsLineItems.push({ id, name, rate: rateVal, amount: amt, details });
+    }
+  };
+
+  pushRetiral('pfEmployer', 'Provident Fund (Employer PF)', 'Employer PF Contribution (EPF + EPS)', 'pfEmployer');
+  pushRetiral('esiEmployer', 'ESI (Employer Share)', 'Employee State Insurance (3.25%)', 'esiEmployer');
+  pushRetiral('gratuity', 'Gratuity Provision', 'Retirement Gratuity (4.81%)', 'gratuity');
+  pushRetiral('lwfEmployer', 'Labour Welfare Fund (Employer)', 'LWF Contribution', 'lwfEmployer');
+  pushRetiral('nps', 'Employer NPS', 'National Pension Scheme', 'nps');
 
   return { earningsLineItems, flexiBenefitsLineItems, deductionsLineItems, employerContributionsLineItems };
 };
@@ -895,8 +1109,9 @@ exports.getActivePayrollEmployees = async (req, res) => {
         pfEnabled: comp.salaryBreakup?.pfEnabled ?? rawBreakup.pfEnabled ?? true,
         esiEnabled: comp.salaryBreakup?.esiEnabled ?? rawBreakup.esiEnabled ?? true,
         ptEnabled: comp.salaryBreakup?.ptEnabled ?? rawBreakup.ptEnabled ?? true,
-        lwfEnabled: comp.salaryBreakup?.lwfEnabled ?? rawBreakup.lwfEnabled ?? true,
-        gratuityEnabled: comp.salaryBreakup?.gratuityEnabled ?? rawBreakup.gratuityEnabled ?? true,
+        lwfEnabled: existing?.employeeSnapshot?.lwfEnabled ?? comp.salaryBreakup?.lwfEnabled ?? rawBreakup.lwfEnabled ?? true,
+        gratuityEnabled: existing?.employeeSnapshot?.gratuityEnabled ?? comp.salaryBreakup?.gratuityEnabled ?? rawBreakup.gratuityEnabled ?? true,
+        tdsEnabled: existing?.employeeSnapshot?.tdsEnabled ?? comp.salaryBreakup?.tdsEnabled ?? rawBreakup.tdsEnabled ?? true,
         ltaEnabled: comp.salaryBreakup?.ltaEnabled ?? rawBreakup.ltaEnabled ?? true,
         basicPercent: comp.salaryBreakup?.basicPercent || rawBreakup.basicPercent || config.basicPercent || 0.5,
         hraPercent: comp.salaryBreakup?.hraPercent || rawBreakup.hraPercent || config.hraPercent || 0.5,
@@ -1011,6 +1226,7 @@ exports.getActivePayrollEmployees = async (req, res) => {
           ptEnabled: source.ptEnabled,
           lwfEnabled: source.lwfEnabled,
           gratuityEnabled: source.gratuityEnabled,
+          tdsEnabled: source.tdsEnabled,
           ltaEnabled: source.ltaEnabled ?? rawBreakup.ltaEnabled ?? true,
           includePfInCTC: source.includePfInCTC ?? rawBreakup.includePfInCTC ?? false,
           includeGratuityInCTC: source.includeGratuityInCTC ?? rawBreakup.includeGratuityInCTC ?? true,
@@ -1217,6 +1433,7 @@ exports.processPayroll = async (req, res) => {
         ptEnabled: empFlags.ptEnabled ?? comp.salaryBreakup?.ptEnabled ?? rawBreakup.ptEnabled ?? true,
         lwfEnabled: empFlags.lwfEnabled ?? comp.salaryBreakup?.lwfEnabled ?? rawBreakup.lwfEnabled ?? true,
         gratuityEnabled: empFlags.gratuityEnabled ?? comp.salaryBreakup?.gratuityEnabled ?? rawBreakup.gratuityEnabled ?? true,
+        tdsEnabled: empFlags.tdsEnabled ?? comp.salaryBreakup?.tdsEnabled ?? rawBreakup.tdsEnabled ?? true,
         ltaEnabled: empFlags.ltaEnabled ?? comp.salaryBreakup?.ltaEnabled ?? rawBreakup.ltaEnabled ?? true,
         includePfInCTC: empFlags.includePfInCTC ?? comp.salaryBreakup?.includePfInCTC ?? rawBreakup.includePfInCTC ?? false,
         includeGratuityInCTC: empFlags.includeGratuityInCTC ?? comp.salaryBreakup?.includeGratuityInCTC ?? rawBreakup.includeGratuityInCTC ?? true,
@@ -1245,13 +1462,18 @@ exports.processPayroll = async (req, res) => {
 
       const totalEarnings = Number(((snapshot.totalEarnings || 0) + overtime + otherEarningsSum).toFixed(2));
       const totalVariablePay = Number((joiningBonus + incentive + specialBonus + otherAllowanceArrear).toFixed(2));
-      const tdsVal = deductionsInput.tds !== undefined && deductionsInput.tds !== '' ? Number(deductionsInput.tds) : (snapshot.tds || 0);
+      const isTdsActive = empFlags.tdsEnabled !== undefined ? Boolean(empFlags.tdsEnabled) : (snapshot.master?.tdsEnabled ?? true);
+      const tdsVal = !isTdsActive
+        ? 0
+        : (deductionsInput.tds !== undefined && deductionsInput.tds !== '' ? Number(deductionsInput.tds) : (snapshot.tds || 0));
       const ptVal = deductionsInput.professionalTax !== undefined && deductionsInput.professionalTax !== '' && Number(deductionsInput.professionalTax) >= 0 && empFlags.manualPtOverride
         ? Number(deductionsInput.professionalTax)
         : (snapshot.professionalTax || 0);
       const dynamicGrossDeductions = Number(snapshot.dynamicGrossDeductionsSum || 0);
       const totalDeductions = Number(((snapshot.pfEmployee || 0) + (snapshot.esiEmployee || 0) + ptVal + tdsVal + (snapshot.lwfEmployee || 0) + loanDeduction + advanceDeduction + otherDeductionsSum + dynamicGrossDeductions).toFixed(2));
       const netSalary = Math.max(0, Number(((totalEarnings + totalVariablePay + totalReimbursementApproved) - totalDeductions).toFixed(2)));
+
+      const masterRates = extractSnapshotMasterRates(snapshot, config);
 
       const updateData = {
         companyId,
@@ -1285,6 +1507,9 @@ exports.processPayroll = async (req, res) => {
           earningsMap: snapshot.earningsMap || {},
           totalEarnings
         },
+        masterEarnings: masterRates.masterEarnings,
+        masterDeductions: masterRates.masterDeductions,
+        masterEmployerContributions: masterRates.masterEmployerContributions,
         employerContributions: {
           pfEmployer: snapshot.pfEmployer || 0,
           esiEmployer: snapshot.esiEmployer || 0,
@@ -1331,6 +1556,17 @@ exports.processPayroll = async (req, res) => {
           joiningDate: user.joiningDate,
           monthlyCTC,
           annualCTC: monthlyCTC * 12,
+          pfEnabled: snapshot.master?.pfEnabled ?? (empFlags.pfEnabled ?? true),
+          tdsEnabled: isTdsActive,
+          esiEnabled: snapshot.master?.esiEnabled ?? (empFlags.esiEnabled ?? true),
+          ptEnabled: snapshot.master?.ptEnabled ?? (empFlags.ptEnabled ?? true),
+          lwfEnabled: snapshot.master?.lwfEnabled ?? (empFlags.lwfEnabled ?? true),
+          gratuityEnabled: snapshot.master?.gratuityEnabled ?? (empFlags.gratuityEnabled ?? true),
+          ltaEnabled: snapshot.master?.ltaEnabled ?? (empFlags.ltaEnabled ?? true),
+          includePfInCTC: snapshot.master?.includePfInCTC ?? (empFlags.includePfInCTC ?? false),
+          includeGratuityInCTC: snapshot.master?.includeGratuityInCTC ?? (empFlags.includeGratuityInCTC ?? true),
+          basicPercent: source.basicPercent,
+          hraPercent: source.hraPercent,
           compensationType,
           payFrequency: 'monthly',
           taxRegime: profile?.identity?.taxRegime || 'new'
@@ -1445,6 +1681,7 @@ exports.previewPayroll = async (req, res) => {
       ptEnabled: adjustments.ptEnabled !== undefined ? adjustments.ptEnabled : (comp.salaryBreakup?.ptEnabled ?? rawBreakup.ptEnabled ?? true),
       lwfEnabled: adjustments.lwfEnabled !== undefined ? adjustments.lwfEnabled : (comp.salaryBreakup?.lwfEnabled ?? rawBreakup.lwfEnabled ?? true),
       gratuityEnabled: adjustments.gratuityEnabled !== undefined ? adjustments.gratuityEnabled : (comp.salaryBreakup?.gratuityEnabled ?? rawBreakup.gratuityEnabled ?? true),
+      tdsEnabled: adjustments.tdsEnabled !== undefined ? adjustments.tdsEnabled : (comp.salaryBreakup?.tdsEnabled ?? rawBreakup.tdsEnabled ?? true),
       ltaEnabled: adjustments.ltaEnabled !== undefined ? adjustments.ltaEnabled : (comp.salaryBreakup?.ltaEnabled ?? rawBreakup.ltaEnabled ?? true),
       includePfInCTC: adjustments.includePfInCTC !== undefined ? adjustments.includePfInCTC : (comp.salaryBreakup?.includePfInCTC ?? rawBreakup.includePfInCTC ?? false),
       includeGratuityInCTC: adjustments.includeGratuityInCTC !== undefined ? adjustments.includeGratuityInCTC : (comp.salaryBreakup?.includeGratuityInCTC ?? rawBreakup.includeGratuityInCTC ?? true),
@@ -1466,6 +1703,7 @@ exports.previewPayroll = async (req, res) => {
       nps: snapshot.employerNPS || 0
     };
     const annualBenefits = extractAnnualBenefits(rawBreakup);
+    const previewMasterRates = extractSnapshotMasterRates(snapshot, config);
 
     const {
       earningsLineItems: previewEarningsLineItems,
@@ -1480,7 +1718,10 @@ exports.previewPayroll = async (req, res) => {
       paidDays: snapshot.paidDays || 0,
       earnings: snapshot.earnings || snapshot,
       deductions: snapshot.deductions || snapshot,
-      employerContributions
+      employerContributions,
+      masterEarnings: previewMasterRates.masterEarnings,
+      masterDeductions: previewMasterRates.masterDeductions,
+      masterEmployerContributions: previewMasterRates.masterEmployerContributions
     });
 
     const previewExtras = {
@@ -1489,6 +1730,9 @@ exports.previewPayroll = async (req, res) => {
       deductionsLineItems: previewDeductionsLineItems,
       employerContributionsLineItems: previewEmployerContributionsLineItems,
       employerContributions,
+      masterEarnings: previewMasterRates.masterEarnings,
+      masterDeductions: previewMasterRates.masterDeductions,
+      masterEmployerContributions: previewMasterRates.masterEmployerContributions,
       annualBenefits,
       monthlyCTC,
       salaryComponents: config.salaryComponents || [],
@@ -2130,6 +2374,7 @@ exports.generatePayslip = async (req, res) => {
     const deductions = payroll.deductions || {};
     const empContrib = payroll.employerContributions || {};
     const variablePay = payroll.variablePay || {};
+    const resolvedMasterRates = resolveMasterRatesForPayroll(payroll, profile, config);
 
     const {
       earningsLineItems,
@@ -2146,7 +2391,10 @@ exports.generatePayslip = async (req, res) => {
       deductions,
       employerContributions: empContrib,
       variablePay,
-      totalReimbursementApproved: payroll.totalReimbursementApproved || 0
+      totalReimbursementApproved: payroll.totalReimbursementApproved || 0,
+      masterEarnings: resolvedMasterRates.masterEarnings,
+      masterDeductions: resolvedMasterRates.masterDeductions,
+      masterEmployerContributions: resolvedMasterRates.masterEmployerContributions
     });
 
     const rawProfileBreakup = (profile?.compensation?.salaryBreakup instanceof Map
@@ -2231,8 +2479,8 @@ exports.generatePayslip = async (req, res) => {
           monthlyCTC,
           annualCTC: monthlyCTC * 12
         },
-        workingDays: payroll.workingDays || 30,
-        paidDays: payroll.paidDays || 30,
+        workingDays: payroll.workingDays !== undefined && payroll.workingDays !== null ? payroll.workingDays : 30,
+        paidDays: payroll.paidDays !== undefined && payroll.paidDays !== null ? payroll.paidDays : 30,
         paidLeaves: payroll.paidLeaves || 0,
         unpaidLeaves: payroll.unpaidLeaves || 0,
         lop: payroll.lop || 0,
@@ -2255,6 +2503,9 @@ exports.generatePayslip = async (req, res) => {
         deductions: payroll.deductions,
         variablePay: payroll.variablePay,
         employerContributions: payroll.employerContributions,
+        masterEarnings: resolvedMasterRates.masterEarnings,
+        masterDeductions: resolvedMasterRates.masterDeductions,
+        masterEmployerContributions: resolvedMasterRates.masterEmployerContributions,
         netSalary: payroll.netSalary,
         paymentDate: payroll.paymentDate,
         paymentMethod: payroll.paymentMethod || 'Bank Transfer',

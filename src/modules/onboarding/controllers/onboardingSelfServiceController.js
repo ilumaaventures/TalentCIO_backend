@@ -85,6 +85,7 @@ exports.employeeLogin = async (req, res) => {
         });
 
         res.status(200).json({
+            token,
             isPasswordChanged: employee.isPasswordChanged,
             employee: {
                 _id: employee._id,
@@ -112,7 +113,7 @@ exports.refreshToken = async (req, res) => {
             cookieName: 'onboarding_session',
             maxAgeMs: 15 * 60 * 1000
         });
-        res.status(200).json({ message: 'Session refreshed' });
+        res.status(200).json({ message: 'Session refreshed', token });
     } catch (error) {
         res.status(500).json({ message: 'Server error', error: error.message });
     }
@@ -145,7 +146,7 @@ exports.changePassword = async (req, res) => {
             maxAgeMs: 15 * 60 * 1000
         });
 
-        res.status(200).json({ message: 'Password changed successfully' });
+        res.status(200).json({ message: 'Password changed successfully', token });
     } catch (error) {
         console.error('Error changing password:', error);
         res.status(500).json({ message: 'Server error', error: error.message });
