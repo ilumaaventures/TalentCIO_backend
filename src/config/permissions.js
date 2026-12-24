@@ -465,6 +465,11 @@ module.exports = [
         "description": "Preview and view requisitions and candidates as a client portal user"
     },
     {
+        "key": "recruitment.view",
+        "module": "TA",
+        "description": "View and access the Recruitment page"
+    },
+    {
         "key": "discussion.read",
         "module": "DISCUSSION",
         "description": "View discussions"

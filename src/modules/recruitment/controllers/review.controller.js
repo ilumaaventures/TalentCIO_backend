@@ -3,7 +3,6 @@ const SequenceCounter = require('../../workflow/sequenceCounter.model');
 const AtsPosition = require('../models/atsPosition.model');
 const AtsCandidate = require('../models/atsCandidate.model');
 const AtsBucket = require('../models/atsBucket.model');
-const LegacyCandidate = require('../../talent-acquisition/model/candidate.model');
 const { syncLegacyCandidatesIntoAts } = require('./position.controller');
 const { screenCandidateAgainstPosition } = require('../services/resumeScreeningAi.service');
 const { notifyUsers } = require('../services/recruitmentNotification.service');
@@ -248,9 +247,16 @@ const executeCandidateReviewAction = async ({
         candidate.reviewDecision = 'Info Requested';
         candidate.atsStatus = 'Under Review';
         candidate.infoRequestedMessage = String(message || comment || 'Additional candidate details requested').trim();
-    } else if (action === 'under_review') {
+    } else if (action === 'under_review' || action === 'unapprove') {
         candidate.reviewDecision = 'Pending';
         candidate.atsStatus = 'Under Review';
+        if (action === 'unapprove') {
+            candidate.isInApprovedBucket = false;
+            await AtsBucket.updateOne(
+                { _id: bucket._id },
+                { $pull: { candidateIds: candidate._id } }
+            );
+        }
     }
 
     candidate.reviewedByUserId = actor.userId || null;
@@ -281,18 +287,8 @@ const executeCandidateReviewAction = async ({
 
     await candidate.save();
 
-    if (candidate.sourceTaCandidateId && ['approve', 'reject', 'hold'].includes(action)) {
-        const taUpdate = action === 'approve'
-            ? { decision: 'Shortlisted', profileShared: true }
-            : (action === 'reject' ? { decision: 'Rejected' } : { decision: 'On Hold' });
-        if (action === 'reject' && noteText) {
-            taUpdate.remark = noteText;
-        }
-        await LegacyCandidate.updateOne(
-            { _id: candidate.sourceTaCandidateId, isDeleted: { $ne: true } },
-            { $set: taUpdate }
-        );
-    }
+    // Keep Recruitment review status (reviewDecision / atsStatus) separate from TA Requisition decision & Phase 2 progression.
+    // TA Requisition views already enrich atsReviewDecision / atsStatus / atsRejectionReason directly from AtsCandidate.
 
     await recordAtsActivity({
         companyId,
@@ -341,7 +337,7 @@ const applyReviewAction = async (req, res) => {
     try {
         const { candidateId } = req.params;
         const { action, comment = '', message = '' } = req.body || {};
-        const validActions = ['approve', 'reject', 'hold', 'request_info', 'under_review'];
+        const validActions = ['approve', 'reject', 'hold', 'request_info', 'under_review', 'unapprove'];
 
         if (!validActions.includes(action)) {
             return res.status(400).json({ message: 'Invalid review action' });
@@ -389,7 +385,7 @@ const bulkReviewAction = async (req, res) => {
     try {
         const position = req.atsPosition;
         const { candidateIds = [], action = 'approve', comment = '', reasons = {} } = req.body || {};
-        const validActions = ['approve', 'reject', 'hold'];
+        const validActions = ['approve', 'reject', 'hold', 'unapprove'];
 
         if (!validActions.includes(action)) {
             return res.status(400).json({ message: 'Invalid bulk review action' });

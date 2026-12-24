@@ -77,7 +77,7 @@ const prepareClientSubmission = async (req, res) => {
 
         const companyDoc = await Company.findById(req.companyId).select('name settings.email').lean();
         const emailCfg = companyDoc?.settings?.email || {};
-        const platformFrom = process.env.EMAIL_FROM_ADDRESS || process.env.SMTP_USER || 'no-reply@talentcio.com';
+        const platformFrom = process.env.EMAIL_FROM || process.env.EMAIL_FROM_ADDRESS || 'no-reply@talentcio.in';
         const platformOpt = {
             _id: 'platform',
             label: `${companyDoc?.name || 'TalentCIO'} Platform – ${platformFrom}`
@@ -92,10 +92,10 @@ const prepareClientSubmission = async (req, res) => {
                     label: `${displayName} – ${addr}`
                 };
             });
-        const senderOptions = [platformOpt, ...savedAccounts];
+        const senderOptions = savedAccounts.length > 0 ? savedAccounts : [platformOpt];
         const defaultEmailAccountId = senderOptions.some((o) => o._id === String(emailCfg.defaultAccountId || ''))
             ? String(emailCfg.defaultAccountId)
-            : 'platform';
+            : (senderOptions[0]?._id || 'platform');
 
         return res.json({
             position,

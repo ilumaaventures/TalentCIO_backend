@@ -163,6 +163,15 @@ const protectRecruitment = async (req, res, next) => {
 
         const fullName = [userDoc.firstName, userDoc.lastName].filter(Boolean).join(' ') || userDoc.email;
         const atsRole = resolveAtsRole(userDoc);
+        const hasRecruitmentPageAccess = atsRole === 'super_admin'
+            || (userDoc.permissions || []).includes('recruitment.view');
+
+        if (!hasRecruitmentPageAccess) {
+            return res.status(403).json({
+                message: 'You do not have permission to access the Recruitment page',
+                code: 'RECRUITMENT_ACCESS_DENIED'
+            });
+        }
 
         req.atsActor = {
             actorType: 'user',

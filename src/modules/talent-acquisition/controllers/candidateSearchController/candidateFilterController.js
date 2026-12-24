@@ -338,6 +338,7 @@ exports.getCandidateInterviewDetails = async (req, res) => {
             filterDecision = 'All',
             filterExperience = '',
             filterInterviewStatus = 'All',
+            filterAiScore = 'All',
             filterRating = 'All',
             filterPulledBy,
             filterUploadedBy,
@@ -448,6 +449,19 @@ exports.getCandidateInterviewDetails = async (req, res) => {
                     if (filterInterviewStatus === 'Scheduled') {
                         if (!Array.isArray(c?.interviewRounds) || c.interviewRounds.length === 0) return false;
                     }
+                }
+            }
+
+            if (filterAiScore && filterAiScore !== 'All') {
+                const minAiScore = Number(filterAiScore);
+                if (!isNaN(minAiScore)) {
+                    const rounds = Array.isArray(c?.interviewRounds)
+                        ? c.interviewRounds.filter(r => Number(r.phase || 1) === targetPhase)
+                        : [];
+                    const hasMatchingAiScore = rounds.some((r) =>
+                        r?.aiScreeningScore !== undefined && r?.aiScreeningScore !== null && r?.aiScreeningScore !== '' && Number(r.aiScreeningScore) >= minAiScore
+                    );
+                    if (!hasMatchingAiScore) return false;
                 }
             }
 
