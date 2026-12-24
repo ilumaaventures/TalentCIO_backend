@@ -101,32 +101,45 @@ exports.getGlobalAnalytics = async (req, res) => {
             requisitionId: filterReqId
         } = req.query;
 
+        const parseMultiFilter = (raw) => {
+            if (!raw) return [];
+            const arr = Array.isArray(raw) ? raw : [raw];
+            return arr.map(v => String(v).trim()).filter(Boolean);
+        };
+
+        const filterClients = parseMultiFilter(filterClient).map(normalizeClientName);
+        const filterDepts = parseMultiFilter(filterDept).map(v => v.toLowerCase());
+        const filterPositions = parseMultiFilter(filterPos).map(v => v.toLowerCase());
+        const filterReqIds = parseMultiFilter(filterReqId);
+        const filterPulledBys = parseMultiFilter(filterPulledBy);
+        const filterUploadedBys = parseMultiFilter(filterUploadedBy).map(v => v.toLowerCase());
+        const filterCalledBys = parseMultiFilter(filterCalledBy);
+
         let filteredRequisitions = allRequisitions;
 
-        if (filterClient && filterClient.trim()) {
-            const normFilterClient = normalizeClientName(filterClient);
+        if (filterClients.length > 0) {
             filteredRequisitions = filteredRequisitions.filter(r => {
                 const cName = normalizeClientName(r.client || r.roleDetails?.client || r.hiringDetails?.client);
-                return cName === normFilterClient;
+                return filterClients.includes(cName);
             });
         }
 
-        if (filterDept && filterDept.trim()) {
+        if (filterDepts.length > 0) {
             filteredRequisitions = filteredRequisitions.filter(r => {
                 const dName = (r.department || r.roleDetails?.department || r.hiringDetails?.department || '').trim();
-                return dName.toLowerCase() === filterDept.trim().toLowerCase();
+                return filterDepts.includes(dName.toLowerCase());
             });
         }
 
-        if (filterPos && filterPos.trim()) {
+        if (filterPositions.length > 0) {
             filteredRequisitions = filteredRequisitions.filter(r => {
                 const pTitle = (r.roleDetails?.title || r.title || r.requestId || '').trim();
-                return pTitle.toLowerCase() === filterPos.trim().toLowerCase();
+                return filterPositions.includes(pTitle.toLowerCase());
             });
         }
 
-        if (filterReqId && filterReqId.trim()) {
-            filteredRequisitions = filteredRequisitions.filter(r => String(r._id) === String(filterReqId.trim()));
+        if (filterReqIds.length > 0) {
+            filteredRequisitions = filteredRequisitions.filter(r => filterReqIds.includes(String(r._id)));
         }
 
         if (filterStartDate) {
@@ -148,21 +161,21 @@ exports.getGlobalAnalytics = async (req, res) => {
         // Apply filters to candidates
         let filteredCandidates = allCandidates.filter(c => filteredReqIds.has(String(c.hiringRequestId)));
 
-        if (filterPulledBy && filterPulledBy.trim()) {
-            filteredCandidates = filteredCandidates.filter(c => String(c.profilePulledBy || '').trim() === filterPulledBy.trim());
+        if (filterPulledBys.length > 0) {
+            filteredCandidates = filteredCandidates.filter(c => filterPulledBys.includes(String(c.profilePulledBy || '').trim()));
         }
 
-        if (filterUploadedBy && filterUploadedBy.trim()) {
+        if (filterUploadedBys.length > 0) {
             filteredCandidates = filteredCandidates.filter(c => {
                 const uName = typeof c.uploadedBy === 'string'
                     ? c.uploadedBy.trim()
                     : `${c.uploadedBy?.firstName || ''} ${c.uploadedBy?.lastName || ''}`.trim();
-                return uName.toLowerCase() === filterUploadedBy.trim().toLowerCase();
+                return filterUploadedBys.includes(uName.toLowerCase());
             });
         }
 
-        if (filterCalledBy && filterCalledBy.trim()) {
-            filteredCandidates = filteredCandidates.filter(c => String(c.calledBy || '').trim() === filterCalledBy.trim());
+        if (filterCalledBys.length > 0) {
+            filteredCandidates = filteredCandidates.filter(c => filterCalledBys.includes(String(c.calledBy || '').trim()));
         }
 
         if (filterStartDate) {
@@ -217,7 +230,7 @@ exports.getGlobalAnalytics = async (req, res) => {
         }
 
         // 6. Compute Top Metrics
-        const isUserFiltered = Boolean((filterPulledBy && filterPulledBy.trim()) || (filterUploadedBy && filterUploadedBy.trim()));
+        const isUserFiltered = filterPulledBys.length > 0 || filterUploadedBys.length > 0;
         const userWorkedReqIds = new Set(filteredCandidates.map(c => String(c.hiringRequestId)).filter(Boolean));
 
         const targetRequisitionsForMetrics = isUserFiltered

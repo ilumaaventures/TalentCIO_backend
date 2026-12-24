@@ -129,7 +129,7 @@ const protect = async (req, res, next) => {
                 req.user = cloneCachedUser(cachedEntry.user);
             } else {
                 const userDoc = await User.findById(decoded.id)
-                    .select('firstName lastName email roles reportingManagers companyId tokenVersion joiningDate isActive department workLocation employmentType employeeCode profilePicture profilePictureMetadata createdAt updatedAt attendanceMode attendanceShiftCode taAssignedClients isTotalWorkforce')
+                    .select('firstName lastName email roles reportingManagers companyId tokenVersion joiningDate isActive department workLocation employmentType employeeCode profilePicture profilePictureMetadata createdAt updatedAt attendanceMode attendanceShiftCode taAssignedClients isTotalWorkforce nonWorkforceType')
                     .lean();
 
                 if (!userDoc) {
