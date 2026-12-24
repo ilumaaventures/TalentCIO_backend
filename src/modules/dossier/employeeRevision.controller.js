@@ -1503,6 +1503,7 @@ const bulkCreateRevisions = async (req, res) => {
                                 esiEmployee: String(calculated.master.esiEmployee || 0),
                                 gratuity: String(calculated.master.gratuity || 0),
                                 professionalTax: String(calculated.master.professionalTax || 0),
+                                tds: String(calculated.master.tds || 0),
                                 lwfEmployer: String(calculated.master.lwfEmployer || 0),
                                 lwfEmployee: String(calculated.master.lwfEmployee || 0)
                             };

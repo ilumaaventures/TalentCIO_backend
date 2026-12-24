@@ -258,6 +258,14 @@ const computeSalaryBreakupDetails = (salaryData = {}, config = null) => {
                             annual: formatCurrency(lwfEmp * 12)
                         });
                     }
+                    const tdsEmp = payroll?.tds !== undefined ? payroll.tds : (master.tds || 0);
+                    if (prefs.showTDS !== false && tdsEmp > 0) {
+                        deductionsList.push({
+                            name: 'Income Tax (TDS)',
+                            monthly: formatCurrency(tdsEmp),
+                            annual: formatCurrency(tdsEmp * 12)
+                        });
+                    }
                     // Dynamic gross deductions
                     comps.filter(c => c.type === 'deduction' && !c.deductFromFlexi && !c.includeInCTC).forEach(c => {
                         const val = master.deductionsMap?.[c.id] || 0;

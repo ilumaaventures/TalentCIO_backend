@@ -724,6 +724,7 @@ const buildMasterSalaryStructure = (source = {}, configInput = {}) => {
     ptEnabled,
     lwfEnabled,
     gratuityEnabled,
+    tdsEnabled,
     ltaEnabled,
     includePfInCTC,
     includeGratuityInCTC,
@@ -782,6 +783,10 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
   const proratedCustomAllowances = customAllowances.map(a => ({
     name: a.name,
     amount: roundAmount((Number(a.amount) || 0) * prorationRatio)
+  }));
+  const masterCustomAllowances = customAllowances.map(a => ({
+    name: a.name,
+    amount: roundAmount(Number(a.amount) || 0)
   }));
   const customAllowancesSum = roundAmount(proratedCustomAllowances.reduce((sum, a) => sum + a.amount, 0));
 
@@ -846,7 +851,10 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
   const lwfEmployee = (master.lwfEnabled && master.monthlyCTC > 0 && totalProratedEarnings > 0) ? roundAmount(config.lwfEmployee) : 0;
   const gratuity = (master.gratuityEnabled && master.monthlyCTC > 0 && proratedBasic > 0) ? roundAmount(proratedBasic * config.gratuityRate) : 0;
 
-  const tds = (master.tds && master.monthlyCTC > 0) ? master.tds : (adjustments.tds !== undefined && adjustments.tds !== '' ? Number(adjustments.tds) : 0);
+  const hasManualTds = adjustments.tds !== undefined && adjustments.tds !== '' && Number.isFinite(Number(adjustments.tds));
+  const tds = master.tdsEnabled === false
+    ? 0
+    : (hasManualTds ? roundAmount(Math.max(0, Number(adjustments.tds))) : ((master.tds && master.monthlyCTC > 0) ? master.tds : 0));
 
   const customDeductions = employee.deductions?.customDeductions || employee.customDeductions || [];
   const customDeductionsSum = roundAmount(customDeductions.reduce((sum, d) => sum + (Number(d.amount) || 0), 0));
@@ -897,6 +905,7 @@ const buildPayrollSnapshot = (employeeInput, configInput, attendance, adjustment
     grossSalary: finalTotalEarnings,
     earningsMap: proratedEarningsMap,
     masterEarnings: master.earningsMap || {},
+    masterCustomAllowances,
     earnings: {
       ...proratedEarningsMap,
       basic: proratedBasic,
