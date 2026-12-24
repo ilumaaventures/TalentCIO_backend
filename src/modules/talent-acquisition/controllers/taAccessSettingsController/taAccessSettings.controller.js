@@ -42,7 +42,7 @@ const canManageTARolePermissions = (user) => {
 
 const getTAAccessPermissions = async () => (
     Permission.find({
-        key: { $regex: /^ta\./i },
+        key: { $regex: /^(ta|recruitment)\./i },
         isDeprecated: { $ne: true }
     })
         .select('key module description isSystem')

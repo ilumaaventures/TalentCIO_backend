@@ -793,6 +793,21 @@ const getCandidatesByHiringRequest = async (req, res) => {
             }
         }
 
+        const filterAiScore = String(req.query.filterAiScore || 'All').trim();
+        if (filterAiScore !== 'All' && filterAiScore !== '') {
+            const minAiScore = Number(filterAiScore);
+            if (!isNaN(minAiScore)) {
+                serializedCandidates = serializedCandidates.filter(c => {
+                    const rounds = Array.isArray(c.interviewRounds)
+                        ? c.interviewRounds.filter(r => Number(r.phase || 1) === targetPhase)
+                        : [];
+                    return rounds.some(r =>
+                        r?.aiScreeningScore !== undefined && r?.aiScreeningScore !== null && r?.aiScreeningScore !== '' && Number(r.aiScreeningScore) >= minAiScore
+                    );
+                });
+            }
+        }
+
         let filterPulledBy = [];
         try {
             if (req.query.filterPulledBy) {
@@ -887,6 +902,7 @@ const getCandidatesByHiringRequest = async (req, res) => {
                     filterDecision: req.query.filterDecision,
                     filterExperience: req.query.filterExperience,
                     filterInterviewStatus: req.query.filterInterviewStatus,
+                    filterAiScore: req.query.filterAiScore,
                     filterRating: req.query.filterRating,
                     filterPulledBy: req.query.filterPulledBy,
                     filterUploadedBy: req.query.filterUploadedBy,
