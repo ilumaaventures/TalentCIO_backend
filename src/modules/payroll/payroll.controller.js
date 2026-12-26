@@ -17,8 +17,31 @@ const { buildMasterSalaryStructure, buildPayrollSnapshot } = require('./payrollM
 const { normalizePayrollIntegrationSettings } = require('./payrollIntegration.service');
 const { computeCompanyAttendanceSummary } = require('./payrollAttendance.service');
 const { shouldApplyJoiningBonus } = require('./payrollAutoRun.cron');
+const { syncPayslipPdfToDossier } = require('./payslipPdf.service');
 
 const getCompanyId = (req) => req.companyId || req.user?.companyId || req.user?.company;
+
+const VALID_COMPENSATION_TYPES = new Set([
+  'monthly_salary',
+  'hourly',
+  'daily_wage',
+  'weekly_salary',
+  'piece_rate',
+  'project_based',
+  'milestone_based',
+  'attendance_based',
+  'timesheet_based',
+  'commission_only',
+  'salary_plus_commission',
+  'retainer'
+]);
+
+const normalizeCompensationType = (rawType, payType = 'salaried') => {
+  if (payType === 'hourly') return 'hourly';
+  const normalized = String(rawType || '').trim().toLowerCase();
+  if (VALID_COMPENSATION_TYPES.has(normalized)) return normalized;
+  return 'monthly_salary';
+};
 
 const FREQ_MULTIPLIER = {
   monthly: 12,
@@ -725,12 +748,20 @@ exports.getMonthlyRoll = async (req, res) => {
       .lean();
 
     const userIds = users.map(u => u._id);
-    const [profiles, company] = await Promise.all([
+    const [profiles, company, payrollDocs] = await Promise.all([
       EmployeeProfile.find({
         companyId,
         user: { $in: userIds }
       }).select('user compensation').lean(),
-      Company.findById(companyId).select('name address settings.logo settings.workspaceBranding').lean()
+      Company.findById(companyId).select('name address settings.logo settings.workspaceBranding').lean(),
+      Payroll.find({
+        companyId,
+        user: { $in: userIds },
+        month,
+        year,
+        status: { $in: ['processed', 'approved', 'paid'] },
+        isDeleted: { $ne: true }
+      }).lean()
     ]);
 
     const defaultCompanyName = company?.name || '';
@@ -738,12 +769,22 @@ exports.getMonthlyRoll = async (req, res) => {
     const defaultCompanyLogo = company?.settings?.logo || '';
 
     const profileMap = new Map(profiles.map(p => [String(p.user), p]));
+    const payrollMap = new Map(payrollDocs.map(pr => [String(pr.user), pr]));
 
     let generatedCount = 0;
     let totalDisbursed = 0;
 
+    const formatPayrollStatus = (rawStatus) => {
+      const s = String(rawStatus || '').trim().toLowerCase();
+      if (s === 'paid') return 'Paid';
+      if (s === 'approved') return 'Approved';
+      if (s === 'processed') return 'Processed';
+      return 'Paid';
+    };
+
     const list = users.map(u => {
       const p = profileMap.get(String(u._id)) || null;
+      const payrollDoc = payrollMap.get(String(u._id)) || null;
       const comp = p?.compensation || {};
       const history = comp.payrollHistory || [];
 
@@ -753,18 +794,34 @@ exports.getMonthlyRoll = async (req, res) => {
         return hPeriod === periodLabel.toLowerCase() || hPeriod === isoPeriod.toLowerCase();
       }) || null;
 
-      const ctc = comp.ctc || 0;
+      const ctc = payrollDoc?.employeeSnapshot?.monthlyCTC || comp.ctc || 0;
       const breakup = comp.salaryBreakup || {};
-      const estimatedTakeHome = breakup.netTakeHome || Math.max(0, ctc - 2000);
-      const isGenerated = !!slip;
+      const estimatedTakeHome = payrollDoc
+        ? (payrollDoc.netSalary || 0)
+        : (breakup.netTakeHome || Math.max(0, ctc - 2000));
+      const isGenerated = Boolean(payrollDoc || slip);
+
+      const resolvedNet = payrollDoc
+        ? (payrollDoc.netSalary || 0)
+        : (slip ? (slip.netSalary || slip.netPay || 0) : 0);
+      const resolvedGross = payrollDoc
+        ? ((payrollDoc.earnings?.totalEarnings || 0) + (payrollDoc.variablePay?.totalVariablePay || 0))
+        : (slip?.grossSalary || 0);
+      const resolvedDeductions = payrollDoc
+        ? (payrollDoc.deductions?.totalDeductions || 0)
+        : (slip?.totalDeductions || 0);
+      const resolvedStatus = payrollDoc
+        ? formatPayrollStatus(payrollDoc.status)
+        : (slip ? (slip.status || 'Paid') : 'Pending');
 
       if (isGenerated) {
         generatedCount++;
-        totalDisbursed += (slip.netSalary || slip.netPay || estimatedTakeHome);
+        totalDisbursed += (resolvedNet || estimatedTakeHome);
       }
 
       return {
         _id: String(u._id),
+        payrollId: payrollDoc ? String(payrollDoc._id) : null,
         employeeCode: u.employeeCode || '',
         firstName: u.firstName || '',
         lastName: u.lastName || '',
@@ -777,27 +834,28 @@ exports.getMonthlyRoll = async (req, res) => {
         ctc,
         estimatedTakeHome,
         hasPayslip: isGenerated,
-        payslip: slip ? {
-          _id: slip._id,
-          period: slip.period,
-          netSalary: slip.netSalary || slip.netPay || 0,
-          grossSalary: slip.grossSalary || 0,
-          totalDeductions: slip.totalDeductions || 0,
-          status: slip.status || 'Paid',
-          payslipUrl: slip.payslipUrl || '',
-          processedDate: slip.processedDate || slip.createdAt || null,
-          workingDays: slip.workingDays !== undefined ? slip.workingDays : 31,
-          paidDays: slip.paidDays !== undefined ? slip.paidDays : 31,
-          companyName: slip.companyName || defaultCompanyName,
-          companyAddress: slip.companyAddress || defaultCompanyAddress,
-          companyLogo: slip.companyLogo || defaultCompanyLogo,
-          taxRegime: slip.taxRegime || '',
-          earningsLineItems: Array.isArray(slip.earningsLineItems) ? slip.earningsLineItems : [],
-          deductionsLineItems: Array.isArray(slip.deductionsLineItems) ? slip.deductionsLineItems : [],
-          breakdown: slip.breakdown || {},
-          taxWorksheet: slip.taxWorksheet || null
+        payslip: isGenerated ? {
+          _id: slip?._id || payrollDoc?._id,
+          payrollId: payrollDoc ? String(payrollDoc._id) : undefined,
+          period: slip?.period || periodLabel,
+          netSalary: resolvedNet,
+          grossSalary: resolvedGross,
+          totalDeductions: resolvedDeductions,
+          status: resolvedStatus,
+          payslipUrl: slip?.payslipUrl || (payrollDoc ? `/api/payroll/records/${payrollDoc._id}` : ''),
+          processedDate: payrollDoc?.paymentDate || payrollDoc?.updatedAt || slip?.processedDate || slip?.createdAt || null,
+          workingDays: payrollDoc?.workingDays !== undefined ? payrollDoc.workingDays : (slip?.workingDays !== undefined ? slip.workingDays : 31),
+          paidDays: payrollDoc?.paidDays !== undefined ? payrollDoc.paidDays : (slip?.paidDays !== undefined ? slip.paidDays : 31),
+          companyName: slip?.companyName || defaultCompanyName,
+          companyAddress: slip?.companyAddress || defaultCompanyAddress,
+          companyLogo: slip?.companyLogo || defaultCompanyLogo,
+          taxRegime: payrollDoc?.employeeSnapshot?.taxRegime || slip?.taxRegime || '',
+          earningsLineItems: Array.isArray(slip?.earningsLineItems) ? slip.earningsLineItems : [],
+          deductionsLineItems: Array.isArray(slip?.deductionsLineItems) ? slip.deductionsLineItems : [],
+          breakdown: slip?.breakdown || {},
+          taxWorksheet: slip?.taxWorksheet || null
         } : null,
-        status: slip ? (slip.status || 'Paid') : 'Pending'
+        status: resolvedStatus
       };
     });
 
@@ -1069,7 +1127,10 @@ exports.getActivePayrollEmployees = async (req, res) => {
       } else if (monthlyCTC > 0 && !annualCTC) {
         annualCTC = monthlyCTC * 12;
       }
-      const compensationType = comp.payType === 'hourly' || userSal.payType === 'hourly' ? 'hourly' : (comp.compensationType || userSal.compensationType || rawBreakup.compensationType || 'monthly_salary');
+      const compensationType = normalizeCompensationType(
+        comp.compensationType || userSal.compensationType || rawBreakup.compensationType,
+        comp.payType === 'hourly' || userSal.payType === 'hourly' ? 'hourly' : 'salaried'
+      );
       const hourlyRate = Number(comp.hourlyRate) || Number(userSal.hourlyRate) || 0;
 
       const presentDays = attSummary?.presentDays ?? 0;
@@ -1383,7 +1444,10 @@ exports.processPayroll = async (req, res) => {
       const hoursWorked = Number(emp.hoursWorked) || 0;
       const hourlyRate = Number(emp.hourlyRate) || Number(comp.hourlyRate) || Number(userSal.hourlyRate) || 0;
       const payType = emp.payType || comp.payType || userSal.payType || 'salaried';
-      const compensationType = emp.compensationType || (payType === 'hourly' ? 'hourly' : (comp.compensationType || userSal.compensationType || rawBreakup.compensationType || 'monthly_salary'));
+      const compensationType = normalizeCompensationType(
+        emp.compensationType || comp.compensationType || userSal.compensationType || rawBreakup.compensationType,
+        payType
+      );
       let monthlyCTC = Number(emp.monthlyCTC) || Number(comp.ctc) || Number(userSal.monthlyCTC) || Number(rawBreakup.monthlyCTC) || 0;
       const annualCTC = Number(comp.annualCTC) || Number(userSal.annualCTC) || Number(rawBreakup.annualCTC) || (monthlyCTC ? monthlyCTC * 12 : 0);
       if (!monthlyCTC && annualCTC > 0) monthlyCTC = Math.round(annualCTC / 12);
@@ -1573,21 +1637,27 @@ exports.processPayroll = async (req, res) => {
         }
       };
 
-      const existingPayroll = await Payroll.findOne({ companyId, user: userId, month, year, isDeleted: { $ne: true } });
+      const existingPayroll = await Payroll.findOne({ companyId, user: userId, month, year })
+        .setOptions({ includeDeleted: true });
       let savedDoc;
       if (existingPayroll) {
-        if (existingPayroll.status === 'paid') {
+        if (!existingPayroll.isDeleted && existingPayroll.status === 'paid') {
           // Immutability: paid payroll cannot be overwritten by re-process without reopening
           continue;
         }
-        Object.assign(existingPayroll, updateData);
+        const wasDeleted = Boolean(existingPayroll.isDeleted);
+        Object.assign(existingPayroll, updateData, {
+          isDeleted: false,
+          deletedAt: null,
+          deletedBy: null
+        });
         existingPayroll.auditLog.push({
           status,
           changedBy: req.user?.firstName ? `${req.user.firstName} ${req.user.lastName || ''}`.trim() : (req.user?.name || 'HR Admin'),
           changedById: req.user?._id,
           changedAt: now,
           netSalary,
-          notes: 'Payroll updated in batch run'
+          notes: wasDeleted ? 'Payroll recreated after reset/delete' : 'Payroll updated in batch run'
         });
         savedDoc = await existingPayroll.save();
       } else {
@@ -1601,6 +1671,44 @@ exports.processPayroll = async (req, res) => {
         }];
         savedDoc = await Payroll.create(updateData);
       }
+
+      if (!saveAsDraft && profile) {
+        try {
+          const companyDoc = await Company.findById(companyId)
+            .select('name address settings.companyName settings.address')
+            .lean();
+          const resolvedMasterRates = resolveMasterRatesForPayroll(savedDoc, profile, config);
+          const lineItems = buildPayslipLineItems({
+            config,
+            compensationType: savedDoc.compensationType,
+            hoursWorked: savedDoc.hoursWorked || 0,
+            hourlyRate: savedDoc.hourlyRate || 0,
+            paidDays: savedDoc.paidDays || 0,
+            earnings: savedDoc.earnings || {},
+            deductions: savedDoc.deductions || {},
+            employerContributions: savedDoc.employerContributions || {},
+            variablePay: savedDoc.variablePay || {},
+            totalReimbursementApproved: savedDoc.totalReimbursementApproved || 0,
+            masterEarnings: resolvedMasterRates.masterEarnings,
+            masterDeductions: resolvedMasterRates.masterDeductions,
+            masterEmployerContributions: resolvedMasterRates.masterEmployerContributions
+          });
+          const profileDoc = await EmployeeProfile.findById(profile._id);
+          if (profileDoc) {
+            await syncPayslipPdfToDossier({
+              payroll: savedDoc,
+              profile: profileDoc,
+              company: companyDoc,
+              lineItems,
+              actorId: req.user?._id
+            });
+            await profileDoc.save();
+          }
+        } catch (pdfErr) {
+          console.warn('[PayrollController] Failed to sync processed PDF payslip to dossier:', pdfErr.message);
+        }
+      }
+
       processedPayrolls.push(savedDoc);
     }
 
@@ -1673,7 +1781,10 @@ exports.previewPayroll = async (req, res) => {
       annualCTC,
       payType: comp.payType || userSal.payType || 'salaried',
       hourlyRate: Number(comp.hourlyRate) || Number(userSal.hourlyRate) || 0,
-      compensationType: comp.payType === 'hourly' || userSal.payType === 'hourly' ? 'hourly' : (comp.compensationType || userSal.compensationType || rawBreakup.compensationType || 'monthly_salary'),
+      compensationType: normalizeCompensationType(
+        comp.compensationType || userSal.compensationType || rawBreakup.compensationType,
+        comp.payType === 'hourly' || userSal.payType === 'hourly' ? 'hourly' : 'salaried'
+      ),
       ptState: adjustments.ptState || comp.salaryBreakup?.ptState || rawBreakup.ptState || 'custom',
       taxRegime: profile?.identity?.taxRegime || 'new',
       pfEnabled: adjustments.pfEnabled !== undefined ? adjustments.pfEnabled : (comp.salaryBreakup?.pfEnabled ?? rawBreakup.pfEnabled ?? true),
@@ -1773,6 +1884,9 @@ exports.getPayrolls = async (req, res) => {
     const skip = (page - 1) * limit;
 
     const query = { companyId, isDeleted: { $ne: true } };
+    if (req.query.userId && mongoose.Types.ObjectId.isValid(String(req.query.userId))) {
+      query.user = String(req.query.userId);
+    }
     if (month && !Number.isNaN(month)) query.month = month;
     if (year && !Number.isNaN(year)) query.year = year;
     if (status && status !== 'all') query.status = status;
@@ -2031,6 +2145,40 @@ exports.markPayrollAsPaid = async (req, res) => {
       }
 
       profile.markModified('compensation.payrollHistory');
+
+      try {
+        const [companyDoc, configDoc] = await Promise.all([
+          Company.findById(companyId).select('name address settings.companyName settings.address').lean(),
+          PayrollConfig.findOne({ companyId }).lean()
+        ]);
+        const config = configDoc || new PayrollConfig({ companyId });
+        const resolvedMasterRates = resolveMasterRatesForPayroll(payroll, profile, config);
+        const lineItems = buildPayslipLineItems({
+          config,
+          compensationType: payroll.compensationType,
+          hoursWorked: payroll.hoursWorked || 0,
+          hourlyRate: payroll.hourlyRate || 0,
+          paidDays: payroll.paidDays || 0,
+          earnings: payroll.earnings || {},
+          deductions: payroll.deductions || {},
+          employerContributions: payroll.employerContributions || {},
+          variablePay: payroll.variablePay || {},
+          totalReimbursementApproved: payroll.totalReimbursementApproved || 0,
+          masterEarnings: resolvedMasterRates.masterEarnings,
+          masterDeductions: resolvedMasterRates.masterDeductions,
+          masterEmployerContributions: resolvedMasterRates.masterEmployerContributions
+        });
+        await syncPayslipPdfToDossier({
+          payroll,
+          profile,
+          company: companyDoc,
+          lineItems,
+          actorId: req.user?._id
+        });
+      } catch (pdfErr) {
+        console.warn('[PayrollController] Failed to sync PDF payslip to dossier:', pdfErr.message);
+      }
+
       await profile.save();
     }
 

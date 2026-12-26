@@ -11,6 +11,7 @@ const {
     buildTransferredOnboardingCustomFiles
 } = require('../utils/dossierHelpers');
 const { isActiveDocument } = require('../dossierUtils');
+const { ensurePaidPayslipDocuments } = require('../../payroll/payslipPdf.service');
 
 exports.getDossier = async (req, res) => {
     try {
@@ -153,6 +154,7 @@ exports.getDossier = async (req, res) => {
         profile = await normalizeTransferredIdentityDocuments(profile);
         profile = await ensureTransferredBankDocument(profile, userId, req.companyId);
         profile = await ensureTransferredLivePhotoProfile(profile, targetUser, req.companyId);
+        profile = await ensurePaidPayslipDocuments(profile, userId, req.companyId);
         profile = await normalizeProfileDocumentWorkflow(profile);
 
         let filteredProfile = filterProfileFields(profile, req.user, isSelf);
