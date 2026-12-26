@@ -795,6 +795,225 @@ const buildSalaryTableXml = (arg1 = [], arg2 = [], arg3 = [], arg4 = {}, arg5 = 
     `.trim().replace(/\s+/g, ' ');
 };
 
+const resolvePotentialPackageSummary = (customData = {}, totals = {}) => {
+    const parseNum = (val) => {
+        if (val === null || val === undefined || val === '') return 0;
+        if (typeof val === 'number') return isNaN(val) ? 0 : val;
+        const cleaned = String(val).replace(/[^0-9.-]+/g, '');
+        const num = parseFloat(cleaned);
+        return isNaN(num) ? 0 : num;
+    };
+
+    const rawSalary = customData.rawSalary || customData || {};
+    let annualCTC = parseNum(customData.annualCTC || rawSalary.annualCTC || totals.annualCTC);
+    let monthlyCTC = parseNum(customData.monthlyCTC || rawSalary.monthlyCTC || totals.monthlyCTC);
+    if (annualCTC > 0 && !monthlyCTC) monthlyCTC = annualCTC / 12;
+    else if (monthlyCTC > 0 && !annualCTC) annualCTC = monthlyCTC * 12;
+
+    const bonusesList = Array.isArray(customData.bonuses)
+        ? customData.bonuses
+        : (Array.isArray(rawSalary.bonuses) ? rawSalary.bonuses : []);
+    const customAllowancesList = Array.isArray(customData.customAllowances)
+        ? customData.customAllowances
+        : (Array.isArray(rawSalary.customAllowances)
+            ? rawSalary.customAllowances
+            : (Array.isArray(rawSalary.otherAllowances) ? rawSalary.otherAllowances : []));
+
+    const getPayoutScheduleNote = (freq) => {
+        switch (String(freq || 'monthly').toLowerCase()) {
+            case 'quarterly': return 'will be paid in four equal tranche of three months';
+            case 'semi_annually':
+            case 'semi-annually': return 'will be paid in two equal tranche of six months';
+            case 'annually': return 'will be paid annually';
+            case 'one_time': return 'one-time payout';
+            default: return 'will be paid monthly';
+        }
+    };
+
+    const getAnnualAndLabel = (item, defaultFreq = 'monthly') => {
+        const amt = parseNum(item.amount);
+        const freq = String(item.frequency || defaultFreq).toLowerCase();
+        const scheduleNote = getPayoutScheduleNote(freq);
+        if (freq === 'quarterly') return { amt, annual: amt, label: scheduleNote, freq };
+        if (freq === 'semi_annually' || freq === 'semi-annually') return { amt, annual: amt, label: scheduleNote, freq };
+        if (freq === 'annually') return { amt, annual: amt, label: scheduleNote, freq };
+        if (freq === 'one_time') return { amt, annual: amt, label: scheduleNote, freq };
+        return { amt, annual: amt, label: scheduleNote, freq: 'monthly' };
+    };
+
+    let bonusFromCustom = 0;
+    const bonusDetailRows = [];
+    const periodicCustomRows = [];
+
+    bonusesList.forEach(item => {
+        if (!item) return;
+        const { amt, annual, label } = getAnnualAndLabel(item, 'annually');
+        if (amt <= 0) return;
+        const inCTC = item.addedInAnnualCTC !== false && item.inCTC !== false && item.includeInCTC !== false;
+        const baseName = String(item.name || '').trim() || 'Bonus';
+        bonusFromCustom += annual;
+        bonusDetailRows.push({
+            name: inCTC ? `${baseName} (${label})` : `${baseName} (${label} · Outside CTC)`,
+            annual,
+            inCTC
+        });
+    });
+
+    customAllowancesList.forEach(item => {
+        if (!item) return;
+        const name = String(item.name || '').trim();
+        const { amt, annual, label, freq } = getAnnualAndLabel(item, 'monthly');
+        if (amt <= 0) return;
+
+        if (/basic|hra|flexi|special allowance|petrol|broadband|lta|leave travel|insurance|mediclaim/i.test(name)) {
+            return;
+        }
+
+        const inCTC = item.addedInAnnualCTC !== false && item.inCTC !== false && item.includeInCTC !== false;
+
+        if (/bonus/i.test(name)) {
+            bonusFromCustom += annual;
+            bonusDetailRows.push({
+                name: inCTC ? `${name} (${label})` : `${name} (${label} · Outside CTC)`,
+                annual,
+                inCTC
+            });
+        } else if (freq !== 'monthly') {
+            periodicCustomRows.push({
+                name: inCTC ? `${name || 'Custom Allowance'} (${label})` : `${name || 'Custom Allowance'} (${label} · Outside CTC)`,
+                annual,
+                inCTC
+            });
+        }
+    });
+
+    const directBonus = parseNum(
+        customData.bonus ||
+        rawSalary.bonus ||
+        rawSalary.joiningBonus ||
+        rawSalary.variablePay ||
+        rawSalary.performanceBonus ||
+        rawSalary.retentionBonus ||
+        totals.bonus
+    );
+
+    const bonus = bonusFromCustom > 0 ? bonusFromCustom : directBonus;
+    const periodicCustomTotal = periodicCustomRows.reduce((sum, r) => sum + r.annual, 0);
+    const potentialPackage = annualCTC + bonus + periodicCustomTotal;
+
+    return {
+        monthlyCTC,
+        annualCTC,
+        bonus,
+        bonusDetailRows,
+        periodicCustomRows,
+        potentialPackage
+    };
+};
+
+const buildPotentialPackageTableXml = (customData = {}, totals = {}) => {
+    const {
+        monthlyCTC,
+        annualCTC,
+        bonus,
+        bonusDetailRows,
+        potentialPackage
+    } = resolvePotentialPackageSummary(customData, totals);
+
+    const escapeXml = (str) => String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+
+    const formatCellVal = (val) => String(Math.round(val));
+    const borderColor = '555555';
+    const textColor = '000000';
+    const col1Width = 6800;
+    const col2Width = 2560;
+    const fullWidth = col1Width + col2Width;
+
+    const makeCell = ({ text, align = 'left', isBold = false, width = null }) => {
+        const widthXml = width ? `<w:w w:w="${width}" w:type="dxa"/>` : '';
+        const bXml = isBold ? '<w:b/>' : '';
+        const jcXml = `<w:jc w:val="${align}"/>`;
+        return `
+            <w:tc>
+                <w:tcPr>
+                    ${widthXml}
+                    <w:tcMar>
+                        <w:top w:w="120" w:type="dxa"/>
+                        <w:bottom w:w="120" w:type="dxa"/>
+                        <w:left w:w="180" w:type="dxa"/>
+                        <w:right w:w="180" w:type="dxa"/>
+                    </w:tcMar>
+                </w:tcPr>
+                <w:p>
+                    <w:pPr>${jcXml}</w:pPr>
+                    <w:r>
+                        <w:rPr>${bXml}<w:color w:val="${textColor}"/><w:sz w:val="21"/></w:rPr>
+                        <w:t xml:space="preserve">${escapeXml(text)}</w:t>
+                    </w:r>
+                </w:p>
+            </w:tc>
+        `.trim();
+    };
+
+    const makeRow = (cells) => `<w:tr><w:trPr><w:cantSplit/></w:trPr>${cells.join('')}</w:tr>`;
+    const rows = [];
+
+    rows.push(makeRow([
+        makeCell({ text: 'Monthly CTC', align: 'left', width: col1Width }),
+        makeCell({ text: formatCellVal(monthlyCTC), align: 'right', width: col2Width })
+    ]));
+    rows.push(makeRow([
+        makeCell({ text: 'Annual CTC', align: 'left', isBold: true, width: col1Width }),
+        makeCell({ text: formatCellVal(annualCTC), align: 'right', isBold: true, width: col2Width })
+    ]));
+
+    if (bonusDetailRows.length > 0) {
+        bonusDetailRows.forEach((r) => {
+            rows.push(makeRow([
+                makeCell({ text: r.name, align: 'left', width: col1Width }),
+                makeCell({ text: formatCellVal(r.annual), align: 'right', width: col2Width })
+            ]));
+        });
+    } else {
+        rows.push(makeRow([
+            makeCell({ text: 'Bonus (will be paid in four equal tranche of three months)', align: 'left', width: col1Width }),
+            makeCell({ text: formatCellVal(bonus), align: 'right', width: col2Width })
+        ]));
+    }
+
+    rows.push(makeRow([
+        makeCell({ text: 'Potential Package', align: 'left', isBold: true, width: col1Width }),
+        makeCell({ text: formatCellVal(potentialPackage), align: 'right', isBold: true, width: col2Width })
+    ]));
+
+    return `
+        <w:tbl>
+            <w:tblPr>
+                <w:tblW w:w="${fullWidth}" w:type="dxa"/>
+                <w:jc w:val="center"/>
+                <w:tblBorders>
+                    <w:top w:val="single" w:sz="6" w:space="0" w:color="${borderColor}"/>
+                    <w:left w:val="single" w:sz="6" w:space="0" w:color="${borderColor}"/>
+                    <w:bottom w:val="single" w:sz="6" w:space="0" w:color="${borderColor}"/>
+                    <w:right w:val="single" w:sz="6" w:space="0" w:color="${borderColor}"/>
+                    <w:insideH w:val="single" w:sz="4" w:space="0" w:color="${borderColor}"/>
+                    <w:insideV w:val="single" w:sz="4" w:space="0" w:color="${borderColor}"/>
+                </w:tblBorders>
+            </w:tblPr>
+            <w:tblGrid>
+                <w:gridCol w:w="${col1Width}"/>
+                <w:gridCol w:w="${col2Width}"/>
+            </w:tblGrid>
+            ${rows.join('\n')}
+        </w:tbl>
+    `.trim().replace(/\s+/g, ' ');
+};
+
 const preprocessDocxXml = (xmlString) => {
     if (!xmlString || typeof xmlString !== 'string') return xmlString;
 
@@ -809,34 +1028,36 @@ const preprocessDocxXml = (xmlString) => {
     normalized = normalized
         .replace(/\{salary_table\}/g, '{@salary_table}')
         .replace(/\{salarytable\}/g, '{@salary_table}')
-        .replace(/\{@salarytable\}/g, '{@salary_table}');
+        .replace(/\{@salarytable\}/g, '{@salary_table}')
+        .replace(/\{potential_package_table\}/g, '{@potential_package_table}')
+        .replace(/\{potentialPackageTable\}/g, '{@potential_package_table}')
+        .replace(/\{@potentialPackageTable\}/g, '{@potential_package_table}');
 
-    // Only block-level table replacements (e.g. salary_table) should be extracted into their own paragraph
+    // Only block-level table replacements (e.g. salary_table, potential_package_table) should be extracted into their own paragraph
     return normalized.replace(/<w:p(?: [^>]*)?>([\s\S]*?)<\/w:p>/g, (paragraphHtml) => {
-        // Check if paragraph contains salary_table in any form (direct or split)
-        if (paragraphHtml.includes('salary_table') || paragraphHtml.includes('salarytable')) {
-            const tag = '{@salary_table}';
+        const extractBlockTag = (tag, stripRegex) => {
             const pPrMatch = paragraphHtml.match(/<w:pPr>[\s\S]*?<\/w:pPr>/);
             const pPr = pPrMatch ? pPrMatch[0] : '';
 
-            // Extract all text inside <w:t> nodes
             let allText = '';
             const tMatches = [...paragraphHtml.matchAll(/<w:t(?: [^>]*)?>([\s\S]*?)<\/w:t>/g)];
             tMatches.forEach(m => { allText += m[1]; });
 
-            // Check if there is text other than the salary_table tag itself
-            const strippedText = allText
-                .replace(/\{@?salary_?table\}/gi, '')
-                .trim();
-
+            const strippedText = allText.replace(stripRegex, '').trim();
             if (strippedText.length === 0) {
-                // The entire paragraph was just the salary table tag (or split across runs)
                 return `<w:p>${pPr}<w:r><w:t>${tag}</w:t></w:r></w:p>`;
             }
 
-            // If there was other text in the paragraph, keep that text and append a new paragraph for the table
-            let cleanedHtml = paragraphHtml.replace(/\{@?salary_?table\}/gi, '');
+            const cleanedHtml = paragraphHtml.replace(stripRegex, '');
             return `${cleanedHtml}<w:p>${pPr}<w:r><w:t>${tag}</w:t></w:r></w:p>`;
+        };
+
+        // Check if paragraph contains salary_table in any form (direct or split)
+        if (paragraphHtml.includes('salary_table') || paragraphHtml.includes('salarytable')) {
+            return extractBlockTag('{@salary_table}', /\{@?salary_?table\}/gi);
+        }
+        if (paragraphHtml.includes('potential_package_table') || paragraphHtml.includes('potentialPackageTable')) {
+            return extractBlockTag('{@potential_package_table}', /\{@?potential_?package_?table\}/gi);
         }
         return paragraphHtml;
     });
@@ -860,5 +1081,7 @@ module.exports = {
     getUniqueDocumentLabel,
     buildPreOnboardingTemplateData,
     buildSalaryTableXml,
+    resolvePotentialPackageSummary,
+    buildPotentialPackageTableXml,
     preprocessDocxXml
 };

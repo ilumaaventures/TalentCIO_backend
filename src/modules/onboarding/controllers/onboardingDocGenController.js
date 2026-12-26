@@ -5,7 +5,7 @@ const Docxtemplater = require('docxtemplater');
 const path = require('path');
 const mammoth = require('mammoth');
 const { getTemplateContent, updateDocxWithText } = require('./onboardingSettingsController');
-const { formatDate, formatCurrency, buildSalaryTableXml, preprocessDocxXml } = require('../utils/onboardingHelpers');
+const { formatDate, formatCurrency, buildSalaryTableXml, resolvePotentialPackageSummary, buildPotentialPackageTableXml, preprocessDocxXml } = require('../utils/onboardingHelpers');
 
 const getSalaryBreakups = async (employee) => {
     const breakups = {};
@@ -217,6 +217,13 @@ const getSalaryBreakups = async (employee) => {
                 breakups['annexure_a'] = salaryTableXml;
                 breakups['annexureA'] = salaryTableXml;
 
+                const potentialPackageXml = buildPotentialPackageTableXml(tableData, totals);
+                breakups['potential_package_table'] = potentialPackageXml;
+                breakups['potentialPackageTable'] = potentialPackageXml;
+                const pkgSummary = resolvePotentialPackageSummary(tableData, totals);
+                breakups['bonus'] = formatCurrency(pkgSummary.bonus);
+                breakups['potential_package'] = formatCurrency(pkgSummary.potentialPackage);
+
                 const registerTag = (key, amount) => {
                     if (!key) return;
                     const monthlyFormatted = formatCurrency(amount);
@@ -354,6 +361,13 @@ const getSalaryBreakups = async (employee) => {
         breakups['salarytable'] = fallbackTable;
         breakups['annexure_a'] = fallbackTable;
         breakups['annexureA'] = fallbackTable;
+
+        const fallbackPotentialTable = buildPotentialPackageTableXml(fallbackData, fallbackTotals);
+        breakups['potential_package_table'] = fallbackPotentialTable;
+        breakups['potentialPackageTable'] = fallbackPotentialTable;
+        const fallbackPkgSummary = resolvePotentialPackageSummary(fallbackData, fallbackTotals);
+        breakups['bonus'] = formatCurrency(fallbackPkgSummary.bonus);
+        breakups['potential_package'] = formatCurrency(fallbackPkgSummary.potentialPackage);
     }
 
     return breakups;
@@ -363,7 +377,7 @@ const getPopulatedDocumentBuffer = async (employee, company, templateUrl, defaul
     const content = Buffer.isBuffer(templateUrl) ? templateUrl : await getTemplateContent(templateUrl, defaultPath);
     const zip = new PizZip(content);
 
-    const fullName = employee.personalDetails?.fullName || `${employee.firstName} ${employee.lastName || ''}`.trim() || employee.firstName || 'Candidate';
+    const fullName = (employee.personalDetails?.fullName || `${employee.firstName || ''} ${employee.lastName || ''}`.trim() || employee.firstName || 'Candidate').trim();
     const _eSignNameRaw = employee.offerDeclaration?.eSignName?.trim() || fullName;
     const _eSignValueRaw = employee.offerDeclaration?.eSignValue;
     const _eSignTypeRaw = employee.offerDeclaration?.eSignType || (_eSignValueRaw?.startsWith('data:image') ? 'drawn' : 'typed');

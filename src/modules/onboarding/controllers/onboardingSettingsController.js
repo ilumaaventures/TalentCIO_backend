@@ -39,7 +39,7 @@ const updateDocxWithText = (originalBuffer, textContent) => {
 
     const normalized = (textContent || '')
         .replace(/\r\n/g, '\n')
-        .replace(/^[ \t]+$/gm, '')
+        .replace(/^[ \t]+/gm, '')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
 
@@ -105,7 +105,7 @@ const updateDocxWithText = (originalBuffer, textContent) => {
             const rPr = isHeadingText
                 ? '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:b/></w:rPr>'
                 : '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr>';
-            runXml = `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>`;
+            runXml = `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(trimmed)}</w:t></w:r>`;
         }
 
         return `<w:p>${pageBreakXml}${pPr}${runXml}</w:p>`;
@@ -563,7 +563,7 @@ exports.getDynamicTemplateContent = async (req, res) => {
         const { value: rawContent } = await mammoth.extractRawText({ buffer: Buffer.from(buffer) });
         const content = (rawContent || '')
             .replace(/\r\n/g, '\n')
-            .replace(/^[ \t]+$/gm, '')
+            .replace(/^[ \t]+/gm, '')
             .replace(/\n{3,}/g, '\n\n')
             .trim();
 
@@ -888,7 +888,7 @@ exports.getEmployeeTemplateContent = async (req, res) => {
         const { value: rawContent } = await mammoth.extractRawText({ buffer: Buffer.from(buffer) });
         const content = (rawContent || '')
             .replace(/\r\n/g, '\n')
-            .replace(/^[ \t]+$/gm, '')
+            .replace(/^[ \t]+/gm, '')
             .replace(/\n{3,}/g, '\n\n')
             .trim();
 
